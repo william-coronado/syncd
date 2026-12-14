@@ -213,6 +213,15 @@ func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions) error {
 	}
 	defer release()
 
+	// Under the pair lock, so no other run on these roots moves state
+	// while this one decides which key to use.
+	if job.adHoc {
+		stateKey, err = adoptAdHocState(ctx, stateKey, ropts)
+		if err != nil {
+			return fmt.Errorf("job %q: adopt state from an older spelling of its roots: %w", job.Name, err)
+		}
+	}
+
 	// execute.RunActions (the --hash/robust path) has no ProgressSink
 	// parameter, so a bar started here would never see AddBytes and would
 	// sit on screen forever without a Done() to stop it. Only build one for
@@ -262,7 +271,7 @@ func resolveSyncJobs() ([]SyncJob, error) {
 		if syncLeft == "" || syncRight == "" {
 			return nil, errors.New("--left and --right must be given together")
 		}
-		return []SyncJob{{Name: adHocJobName(syncLeft, syncRight), Left: syncLeft, Right: syncRight, Mode: syncMode}}, nil
+		return []SyncJob{{Name: adHocJobName(syncLeft, syncRight), Left: syncLeft, Right: syncRight, Mode: syncMode, adHoc: true}}, nil
 	}
 
 	cfg, err := loadSyncConfig(syncCfgFile)
@@ -289,9 +298,24 @@ func resolveSyncJobs() ([]SyncJob, error) {
 // update ignore Name entirely, but two-way persists state keyed by it in
 // job_state - a constant name would let two different ad-hoc two-way pairs
 // collide on the same row and corrupt each other's state.
+//
+// The pair is hashed in its absolute, cleaned form (WIL-12): hashed as
+// typed, `--left left` and `--left $PWD/left/` were different jobs, so a
+// run under the second spelling had no baseline and undid a deletion made
+// since the first. State an older binary saved under a typed spelling is
+// adopted by adoptAdHocState.
 func adHocJobName(left, right string) string {
-	sum := sha256.Sum256([]byte(left + "\x00" + right))
+	sum := sha256.Sum256([]byte(canonicalRoot(left) + "\x00" + canonicalRoot(right)))
 	return "cli-" + hex.EncodeToString(sum[:6])
+}
+
+// canonicalRoot is root made absolute and cleaned; just cleaned if the
+// working directory cannot be read (jobStateKey then reports that).
+func canonicalRoot(root string) string {
+	if abs, err := filepath.Abs(root); err == nil {
+		return abs
+	}
+	return filepath.Clean(root)
 }
 
 // jobStateKey derives a job's persisted-state identity from its display

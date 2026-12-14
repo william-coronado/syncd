@@ -405,6 +405,15 @@ written under:
   across jobs would let two jobs whose trees contain the same relative path
   corrupt each other's three-way baseline. The fast path doesn't need this:
   its `job_state` table is already namespaced per job.
+
+An ad-hoc `--left`/`--right` run is identified by its roots made absolute
+and cleaned, so `--left docs`, `--left ./docs/` and `--left "$PWD/docs"`
+(from the same directory) share one history. State that an older syncd
+saved under a different spelling of the same roots is moved to that
+identity on the next real run (`--dry-run` reads it but moves nothing);
+if several such spellings have state, none is adopted and the run starts a
+fresh baseline, which never deletes. Named jobs from `~/.syncd.yaml` keep
+their own state, separate from any ad-hoc run on the same roots.
 - `sync-roots-<pair>.lock` — shared by `sync` and `watch` for the same roots
 - `sync-<pair>.log` — the watch log for this root pair
 - `trash/` — files deleted from local disks (see "Delete safety")
