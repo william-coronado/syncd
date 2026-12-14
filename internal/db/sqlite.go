@@ -42,6 +42,10 @@ func fileURI(path string) string {
 
 // Open opens (creating if needed) the SQLite database at path.
 //
+// path is a filesystem path, never an SQLite URI: every character is taken
+// literally, so a name that starts with "file:" or holds "?" or "#" opens
+// the file of exactly that name (see dsn). The one exception is ":memory:".
+//
 // It sets a 5s busy_timeout so a contended writer waits instead of failing
 // instantly with SQLITE_BUSY, and tries to enable WAL journaling for better
 // concurrent read/write behavior. WAL isn't available on every filesystem
@@ -143,7 +147,9 @@ func Open(path string) (*sql.DB, error) {
 // syncd created world-readable. Best-effort: Open reports any real problem
 // with path itself.
 func restrictToOwner(path string) {
-	if path == "" || path == ":memory:" || strings.HasPrefix(path, "file:") {
+	// Open takes paths, not URIs: a name that starts with "file:" is a file
+	// like any other and is restricted too.
+	if path == "" || path == ":memory:" {
 		return
 	}
 	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600); err == nil {
