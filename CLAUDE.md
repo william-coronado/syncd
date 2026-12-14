@@ -204,17 +204,18 @@ Run it from a clean `main`: `deploy/deploy.sh --test`. Options: `--list`,
 
 ## Issue tracking
 
-- **Bugs** go in the Linear project
-  [syncd](https://linear.app/william-overdrive/project/syncd-b9100999a1c3/)
-  (team `WIL`). Include the command, `syncd version` output if available, OS,
-  storage type, steps to reproduce, and expected and actual results, with
-  sensitive paths and credentials removed.
-- **Enhancements and new features** go in the Asana project
-  [syncd – Enhancements & Features](https://app.asana.com/1/1221446333353815/project/1221482692378374/board/1221482692378390),
-  titled `[Enhancement] …` or `[Feature] …`: the use case, the current
-  limitation, and how to tell when the change works.
+Track all work in the [syncd Linear project](https://linear.app/william-overdrive/project/syncd-b9100999a1c3/)
+(team `WIL`). Check for an existing issue before filing a new one.
 
-When a change resolves one, link the PR on it and record the test results.
+- Use `Bug` for incorrect behaviour. Include the command, `syncd version`
+  output if available, OS, storage type, steps to reproduce, and expected
+  and actual results. Remove sensitive paths and credentials.
+- Use `Improvement` for changes to existing behaviour and `Feature` for new
+  capabilities. Describe the use case, current limitation, and how to verify
+  the change.
+- Apply `Performance`, `Technical Debt`, or `Documentation` where relevant.
+
+Link the PR and record test results on the issue before marking it done.
 
 ## Git
 
