@@ -1,0 +1,8 @@
+/goal go over all the open issues in Linear and implement them. 
+- You can create branches, PRs, and switch between them as needed. 
+- Watch for reviewers' findings and address them. 
+- You can create a test folder within `/Volumes/data` to test NAS behaviour, and you can also use `ssh william@192.168.50.44` to test against Ubuntu. 
+- Once you've finished, merge the branches according to your judgement's best order. The branches will auto-delete, so you'll have to delete the local ones accordingly. 
+- Once all is done you'll deploy by using `./deploy/deploy.sh`.
+
+Do you have any question before starting?
