@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -40,9 +41,14 @@ func TestSyncOnceHash_RejectsOneWayModes(t *testing.T) {
 				if confirmed {
 					t.Fatal("a refused combination must not reach the confirm prompt")
 				}
-				for _, p := range []string{filepath.Join(left, "right-only"), filepath.Join(right, "left-only")} {
-					if _, err := os.Lstat(p); !os.IsNotExist(err) {
-						t.Fatalf("%s was created (lstat err = %v)", p, err)
+				// Each tree still holds exactly its seeded file, unchanged:
+				// nothing copied, removed or rewritten.
+				for root, want := range map[string]map[string]string{
+					left:  {"left-only": "L"},
+					right: {"right-only": "R"},
+				} {
+					if got := treeContents(t, root); !reflect.DeepEqual(got, want) {
+						t.Fatalf("%s = %v after a refused run, want %v", root, got, want)
 					}
 				}
 			})
@@ -67,6 +73,24 @@ func TestSyncOnceHash_TwoWayModesRun(t *testing.T) {
 			t.Fatalf("mode %q: doc not synced: %v", mode, err)
 		}
 	}
+}
+
+// treeContents maps each entry name directly under root to its content.
+func treeContents(t *testing.T, root string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]string, len(entries))
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(root, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = string(b)
+	}
+	return out
 }
 
 func putFile(t *testing.T, path, content string) {

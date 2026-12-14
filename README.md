@@ -472,6 +472,8 @@ service definition for the machine it runs on.
 - `deploy/systemd/syncd.timer` + `deploy/systemd/syncd-verify.service` —
   **optional**, install both together: a periodic `syncd sync --hash`
   verification pass, independent of the watch daemon's own deep scan.
+  Like any `--hash` run it is two-way only: keep it on `--left`/`--right`
+  (as shipped), or point it at a two-way config job with `--job NAME`.
 - `deploy/launchd/com.user.syncd.plist` — a launchd agent template.
 
 ### Updating installed machines: `deploy/deploy.sh`
