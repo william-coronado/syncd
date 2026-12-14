@@ -150,6 +150,44 @@ refused before anything is read or changed: it would otherwise download
 right-only files and propagate deletions from either side, which a one-way
 job must never do. Drop `--hash` for a one-way sync.
 
+### `syncd verify` — read-only content check
+
+Compares two trees by content and reports the differences, without
+changing anything. Use it to check a NAS backup, or that a sync left both
+sides the same.
+
+```bash
+syncd verify --left ~/Pictures --right /Volumes/nas/Pictures
+syncd verify --left ~/Pictures --right /Volumes/nas/Pictures --json > report.json
+```
+
+Every file on both sides is hashed with BLAKE3, even when its size and
+modification time match, so an edit that kept both (which the fast `sync`
+cannot see) is still found. Modification times themselves are not
+compared: same content is identical. The left root's `.syncdignore` and
+the built-in ignores apply to both sides, as in a sync, and syncd's state
+directory is left out.
+
+Unlike `sync --hash` (or its `--dry-run`), `verify` is read-only: it writes,
+moves and deletes nothing, opens no sync database (no baseline changes),
+takes no lock and never touches the trash. It can run next to a `watch`
+daemon; a file the daemon is copying at that moment may show up as a
+difference.
+
+Paths are reported in five groups: **different content**, **only on left**,
+**only on right**, **unreadable** (an entry that could not be listed,
+stat'ed or hashed; a file beneath an unreadable directory is not reported
+as missing), and **skipped** (symlinks and special files, which syncd never
+syncs). The text report lists up to `--limit` paths per group (default 50,
+`0` for all); `--json` prints the whole report as one JSON document on
+stdout (`status` is `identical`, `different` or `unreadable`), with
+progress and errors on stderr.
+
+Exit status: `0` identical; `4` a file is missing from one side or differs
+in content; `5` no difference found but some paths could not be read; `1`
+verify could not run (a missing or unmounted root, overlapping roots, a
+tree that could not be read at all).
+
 ### `syncd watch` — always-on daemon
 
 Runs `syncd` as a long-lived daemon combining three triggers, so that local

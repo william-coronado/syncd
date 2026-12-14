@@ -45,6 +45,10 @@ func exitCode(err error) int {
 		return 0
 	case errors.Is(err, app.ErrUnresolvedConflicts):
 		return exitUnresolvedConflicts
+	case errors.Is(err, app.ErrVerifyDifferences):
+		return exitVerifyDifferences
+	case errors.Is(err, app.ErrVerifyUnreadable):
+		return exitVerifyUnreadable
 	default:
 		return 1
 	}

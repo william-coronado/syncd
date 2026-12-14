@@ -15,6 +15,9 @@ One cross-platform Go binary that merges two directory-sync tools:
 - **`syncd init`** — bootstrap local/remote roots + the remote `.synclock` canary.
 - **`syncd service install|uninstall|status`** — run `watch` as a per-user
   launchd agent (macOS) or systemd user unit (Linux).
+- **`syncd verify`** — read-only BLAKE3 comparison of two trees
+  (`app.Verify`): no writes, no db, no lock, no trash. Exits 0 identical,
+  4 differences, 5 unreadable, 1 could not run.
 - **`syncd approve-deletes`** — let a watch daemon run one cycle it refused
   for exceeding `--max-delete`.
 - **`syncd version`** (and `--version`) — the VCS revision, dirty flag, Go
