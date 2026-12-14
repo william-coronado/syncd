@@ -1,0 +1,13 @@
+help me decide what is better use for each tool? Maybe Linear for issues tracking, and Asana for project management such as new features (e.g. creating a GUI on top of this tool)?
+
+---
+
+Linear only
+
+---
+
+Yes, archive it
+
+---
+
+Yes, commit it
