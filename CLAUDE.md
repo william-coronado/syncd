@@ -92,6 +92,13 @@ upload/download/delete re-stats its destination and defers
 scan saw. Keep this — it is what stops a slow SMB cycle from clobbering an
 edit made mid-cycle.
 
+**Verified copies** (`fs.CopyVerified`): robust uploads, downloads and
+both conflict copies hash the bytes as they stream into the staging file
+and publish only if they are the scanned size and hash; otherwise the staged
+copy is discarded (`fs.ErrSourceChanged`, a failed action, no manifest
+update) and the next cycle rescans. Keep it — a manifest row must describe
+the bytes actually published, or a later revert reads as "unchanged".
+
 **Manifest remote stat**: `file_manifest.remote_size/remote_mtime` (NULL =
 same as local) key the remote side's `HashIfChanged` cache; scanners get the
 remote view via `db.RemoteStatView`.
