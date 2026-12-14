@@ -1,0 +1,78 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T788AJFXCPXA179B4ETGQT",
+  "session_id": "e13f2825-efb1-492b-9e5a-de584faa9823",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-14T12:08:19.970547Z",
+  "branch": "wcorona/wil-18-syncd-restore",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "README.md",
+    "internal/app/restore.go",
+    "internal/app/restore_test.go",
+    "internal/cli/restore_cmd.go",
+    "internal/cli/restore_cmd_test.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "8fc34a673d8f",
+  "checkpoint_transcript_start": 3235,
+  "transcript_lines_at_start": 3235,
+  "compact_transcript_start": 288,
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 14979,
+    "cache_read_tokens": 2445019,
+    "output_tokens": 11059,
+    "api_call_count": 8
+  },
+  "session_token_usage": {
+    "input_tokens": 560,
+    "cache_creation_tokens": 953158,
+    "cache_read_tokens": 59696422,
+    "output_tokens": 267166,
+    "api_call_count": 279
+  },
+  "redaction": {
+    "replacements": 122,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 142,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-goal-2026-12-14T11:06:30.930653Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "goal"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "3f208fa6f2e6",
+      "timestamp": "2026-12-14T11:06:30.930653Z",
+      "native": {
+        "command": "/goal"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/goal",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 1
+  }
+}
