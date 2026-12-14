@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9SYFFHYAANNMY3A10AD58DF",
+  "strategy": "manual-commit",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "README.md",
+    "internal/app/fast_unresolved_test.go",
+    "internal/app/sync_once.go",
+    "internal/cli/root.go",
+    "internal/cli/sync_cmd.go",
+    "internal/cli/unresolved_test.go",
+    "internal/reconcile/fast.go",
+    "internal/reconcile/fast_unresolved_test.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 132014,
+    "cache_read_tokens": 4596040,
+    "output_tokens": 18765,
+    "api_call_count": 20
+  },
+  "redaction": {
+    "replacements": 40,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 20,
+      "key_context": 20,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
