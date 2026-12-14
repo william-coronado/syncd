@@ -69,14 +69,14 @@ func SyncOnce(ctx context.Context, opts SyncOptions) error {
 
 	// Opened before prepareRoots (rather than after, as before) so
 	// validateRoots can check for prior two-way job_state - see its own doc
-	// comment and hasPriorTwoWayState for why that ordering matters.
+	// comment and hasPriorSyncState for why that ordering matters.
 	sqlDB, err := db.Open(opts.DBPath)
 	if err != nil {
 		return fmt.Errorf("open state db: %w", err)
 	}
 	defer sqlDB.Close()
 
-	hasPriorState, err := hasPriorTwoWayState(ctx, sqlDB, opts)
+	hasPriorState, err := hasPriorSyncState(ctx, sqlDB, opts)
 	if err != nil {
 		return fmt.Errorf("check prior job state: %w", err)
 	}
@@ -91,13 +91,26 @@ func SyncOnce(ctx context.Context, opts SyncOptions) error {
 	return runFastOnce(ctx, sqlDB, opts)
 }
 
-// hasPriorTwoWayState reports whether persisted job_state rows already exist
-// for opts' state key. Only meaningful for fast two-way (mirror/update/--hash
-// already require their source to exist unconditionally, regardless of
-// prior state - see validateRoots), where it decides whether an
-// auto-created empty root is safe.
-func hasPriorTwoWayState(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (bool, error) {
-	if opts.UseHash || opts.Mode != reconcile.FastTwoWay {
+// hasPriorSyncState reports whether this job already has a baseline from a
+// previous successful run: job_state rows for fast two-way, or file/dir
+// manifest rows for --hash. validateRoots uses it to decide whether an
+// auto-created empty root is safe - with a baseline, an empty side reads as
+// "everything tracked was deleted here" and plans deletes on the other side.
+// mirror/update have no baseline to consult (their source must exist
+// regardless, and an empty destination only produces copies).
+func hasPriorSyncState(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (bool, error) {
+	if opts.UseHash {
+		n, err := db.NewManifestRepo(sqlDB).Count(ctx)
+		if err != nil || n > 0 {
+			return n > 0, err
+		}
+		dirs, err := db.NewDirRepo(sqlDB).LoadAll(ctx)
+		if err != nil {
+			return false, err
+		}
+		return len(dirs) > 0, nil
+	}
+	if opts.Mode != reconcile.FastTwoWay {
 		return false, nil
 	}
 	prev, err := db.NewJobStateRepo(sqlDB).Load(ctx, stateKey(opts))
@@ -161,6 +174,14 @@ func prepareRoots(opts SyncOptions, hasPriorState bool) error {
 // --yes (review finding, GLM-5.2). So once hasPriorState is true, two-way
 // gets the exact same must-already-exist guard as mirror/update, for BOTH
 // sides.
+//
+// --hash gets the same treatment (WIL-5). Its source (left) must always
+// exist, but its destination is auto-created only while the job has no
+// baseline. Once file_manifest/dir_manifest have rows, a vanished right root
+// (an unmounted share, a renamed destination) recreated empty makes
+// BuildPlan read every tracked file as "deleted remotely" and emit
+// DELETE_LOCAL for it - deleting the only remaining copy, within the default
+// delete limit for a small tree. So with a baseline, right must exist too.
 func validateRoots(opts SyncOptions, hasPriorState bool) error {
 	overlap, err := rootsOverlap(opts.Left, opts.Right)
 	if err != nil {
@@ -173,6 +194,12 @@ func validateRoots(opts SyncOptions, hasPriorState bool) error {
 		if !hasPriorState {
 			return nil
 		}
+		if err := requireExistingDir(opts.Left, "left"); err != nil {
+			return err
+		}
+		return requireExistingDir(opts.Right, "right")
+	}
+	if opts.UseHash && hasPriorState {
 		if err := requireExistingDir(opts.Left, "left"); err != nil {
 			return err
 		}

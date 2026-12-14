@@ -25,9 +25,10 @@ not the hot path. Revisit only if previewing a large tree over SMB feels slow.
 
 `internal/app/sync_once.go` — the preview's "missing root → treat as empty"
 fallback can't tell a destination that was never created from an SMB mount that
-disappeared. Preview-only and mutation-free, and real runs are unaffected
-(`ScanTree` still aborts on a missing root, which is how a vanished mount is
-detected). Would matter only if dry-run output were ever trusted for automation.
+disappeared. It now applies only to jobs with no baseline: once two-way
+`job_state` or `--hash` manifest rows exist, `validateRoots` refuses a missing
+root for the preview and the real run alike (WIL-5), so the fallback can no
+longer preview deletes. Without a baseline an empty side only produces copies.
 
 ### 9. Scan-issue logging is one `Warn` per side per cycle, forever
 

@@ -699,3 +699,129 @@ func TestSyncOnceDryRun_MirrorMissingSourceStillErrors(t *testing.T) {
 		t.Fatalf("expected source path to remain nonexistent, stat err = %v", statErr)
 	}
 }
+
+// hashBaselineFixture runs one successful --hash sync of a single file from a
+// fresh left into right, so the job has a hash baseline (file_manifest rows),
+// then moves the whole right root aside - an unmounted share or a renamed
+// destination, not a file deleted from inside it. It returns the options to
+// rerun the same job with.
+func hashBaselineFixture(t *testing.T) (opts SyncOptions, left, right string) {
+	t.Helper()
+	base := t.TempDir()
+	left = filepath.Join(base, "left")
+	right = filepath.Join(base, "right")
+	for _, d := range []string{left, right} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(left, "a.txt"), []byte("only copy"), 0o644); err != nil {
+		t.Fatalf("write a.txt: %v", err)
+	}
+	opts = SyncOptions{
+		Name: "h", Left: left, Right: right, UseHash: true,
+		Assume: true, Workers: 2, DBPath: filepath.Join(t.TempDir(), "h.db"),
+		MaxDelete: mustDeleteLimit(t, "50%"),
+	}
+	if err := SyncOnce(context.Background(), opts); err != nil {
+		t.Fatalf("initial hash sync: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(right, "a.txt")); err != nil {
+		t.Fatalf("expected a.txt on right after initial sync: %v", err)
+	}
+	if err := os.Rename(right, filepath.Join(base, "offline")); err != nil {
+		t.Fatalf("move right root aside: %v", err)
+	}
+	return opts, left, right
+}
+
+// assertHashBaselineIntact checks that a refused run left the source file,
+// the (still missing) destination root and the hash baseline untouched.
+func assertHashBaselineIntact(t *testing.T, opts SyncOptions, left, right string) {
+	t.Helper()
+	if b, err := os.ReadFile(filepath.Join(left, "a.txt")); err != nil || string(b) != "only copy" {
+		t.Fatalf("left a.txt was touched: read err=%v content=%q", err, b)
+	}
+	if _, err := os.Lstat(right); !os.IsNotExist(err) {
+		t.Fatalf("missing right root must not be recreated: lstat err = %v", err)
+	}
+	sqlDB, err := db.Open(opts.DBPath)
+	if err != nil {
+		t.Fatalf("open state db: %v", err)
+	}
+	defer sqlDB.Close()
+	n, err := db.NewManifestRepo(sqlDB).Count(context.Background())
+	if err != nil {
+		t.Fatalf("count manifest: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("hash baseline changed: %d manifest rows, want 1", n)
+	}
+}
+
+// TestSyncOnceHash_LostRightRootWithBaselineErrorsWithoutDeleting is the
+// regression test for WIL-5: once a --hash job has a baseline, a destination
+// root that has vanished must be refused. Before the fix, prepareRoots
+// recreated it empty and BuildPlan read every tracked file as "deleted
+// remotely", emitting DELETE_LOCAL for the only copy in left - inside the
+// default 50% delete limit, so --yes went ahead.
+func TestSyncOnceHash_LostRightRootWithBaselineErrorsWithoutDeleting(t *testing.T) {
+	opts, left, right := hashBaselineFixture(t)
+
+	err := SyncOnce(context.Background(), opts)
+	if err == nil {
+		t.Fatal("expected SyncOnce --hash to error when right vanished after a baseline exists, got nil")
+	}
+	if !strings.Contains(err.Error(), "right directory does not exist") {
+		t.Errorf("error should name the missing right root, got: %v", err)
+	}
+	assertHashBaselineIntact(t, opts, left, right)
+}
+
+// TestSyncOnceHash_LostRightRootWithBaselineDryRunErrors is the preview half
+// of WIL-5: the dry run must refuse the same way rather than treat the
+// missing root as empty and preview DELETE_LOCAL.
+func TestSyncOnceHash_LostRightRootWithBaselineDryRunErrors(t *testing.T) {
+	opts, left, right := hashBaselineFixture(t)
+	opts.DryRun = true
+
+	err := SyncOnce(context.Background(), opts)
+	if err == nil {
+		t.Fatal("expected dry-run SyncOnce --hash to error when right vanished after a baseline exists, got nil")
+	}
+	assertHashBaselineIntact(t, opts, left, right)
+}
+
+// TestSyncOnceHash_InitialSyncCreatesMissingDestination keeps the first sync
+// into a new destination working: with no baseline there is nothing for an
+// empty destination to "delete", so the destination is still auto-created.
+func TestSyncOnceHash_InitialSyncCreatesMissingDestination(t *testing.T) {
+	left := t.TempDir()
+	if err := os.WriteFile(filepath.Join(left, "a.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatalf("write a.txt: %v", err)
+	}
+	right := filepath.Join(t.TempDir(), "new-dest")
+
+	err := SyncOnce(context.Background(), SyncOptions{
+		Name: "h", Left: left, Right: right, UseHash: true,
+		Assume: true, Workers: 2, DBPath: filepath.Join(t.TempDir(), "h.db"),
+		MaxDelete: mustDeleteLimit(t, "50%"),
+	})
+	if err != nil {
+		t.Fatalf("initial hash sync into a new destination: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(right, "a.txt")); err != nil || string(b) != "hi" {
+		t.Fatalf("expected a.txt copied into the new destination: read err=%v content=%q", err, b)
+	}
+}
+
+// mustDeleteLimit parses a --max-delete value, as the CLI does for the
+// default "50%".
+func mustDeleteLimit(t *testing.T, s string) reconcile.DeleteLimit {
+	t.Helper()
+	l, err := reconcile.ParseDeleteLimit(s)
+	if err != nil {
+		t.Fatalf("parse delete limit %q: %v", s, err)
+	}
+	return l
+}
