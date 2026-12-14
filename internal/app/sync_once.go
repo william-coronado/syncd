@@ -40,6 +40,11 @@ type SyncOptions struct {
 	Assume   bool // --yes: skip interactive confirm
 	DryRun   bool // --dry-run: print the summary and exit without mutating anything or persisting job state. Still acquires the per-job lock (cli.runSyncJob) and opens/creates the state db (SyncOnce below) - deliberate, since this is a read of shared job state, not a mutation; see docs/follow-ups.md #3.
 	Workers  int
+	// DBPath is the state database. For --hash it must be this job's own:
+	// file_manifest and dir_manifest are not keyed by job, so the whole
+	// database is this job's baseline - another job's rows would make a
+	// first sync refuse its missing destination, and worse, be planned
+	// against. cli.runSyncJob gives each root pair its own hash-<id>.db.
 	DBPath   string
 	Confirm  func(summary string) bool // nil => auto-yes; cli passes a pterm confirm
 	Progress execute.ProgressSink      // nil => no progress bar
@@ -66,17 +71,20 @@ func SyncOnce(ctx context.Context, opts SyncOptions) error {
 	if opts.Workers < 1 {
 		opts.Workers = 1
 	}
+	if err := checkHashMode(opts); err != nil {
+		return err
+	}
 
 	// Opened before prepareRoots (rather than after, as before) so
 	// validateRoots can check for prior two-way job_state - see its own doc
-	// comment and hasPriorTwoWayState for why that ordering matters.
+	// comment and hasPriorSyncState for why that ordering matters.
 	sqlDB, err := db.Open(opts.DBPath)
 	if err != nil {
 		return fmt.Errorf("open state db: %w", err)
 	}
 	defer sqlDB.Close()
 
-	hasPriorState, err := hasPriorTwoWayState(ctx, sqlDB, opts)
+	hasPriorState, err := hasPriorSyncState(ctx, sqlDB, opts)
 	if err != nil {
 		return fmt.Errorf("check prior job state: %w", err)
 	}
@@ -91,13 +99,26 @@ func SyncOnce(ctx context.Context, opts SyncOptions) error {
 	return runFastOnce(ctx, sqlDB, opts)
 }
 
-// hasPriorTwoWayState reports whether persisted job_state rows already exist
-// for opts' state key. Only meaningful for fast two-way (mirror/update/--hash
-// already require their source to exist unconditionally, regardless of
-// prior state - see validateRoots), where it decides whether an
-// auto-created empty root is safe.
-func hasPriorTwoWayState(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (bool, error) {
-	if opts.UseHash || opts.Mode != reconcile.FastTwoWay {
+// hasPriorSyncState reports whether this job already has a baseline from a
+// previous successful run: job_state rows for fast two-way, or file/dir
+// manifest rows for --hash. validateRoots uses it to decide whether an
+// auto-created empty root is safe - with a baseline, an empty side reads as
+// "everything tracked was deleted here" and plans deletes on the other side.
+// mirror/update have no baseline to consult (their source must exist
+// regardless, and an empty destination only produces copies).
+func hasPriorSyncState(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (bool, error) {
+	if opts.UseHash {
+		n, err := db.NewManifestRepo(sqlDB).Count(ctx)
+		if err != nil || n > 0 {
+			return n > 0, err
+		}
+		dirs, err := db.NewDirRepo(sqlDB).LoadAll(ctx)
+		if err != nil {
+			return false, err
+		}
+		return len(dirs) > 0, nil
+	}
+	if opts.Mode != reconcile.FastTwoWay {
 		return false, nil
 	}
 	prev, err := db.NewJobStateRepo(sqlDB).Load(ctx, stateKey(opts))
@@ -133,7 +154,7 @@ func prepareRoots(opts SyncOptions, hasPriorState bool) error {
 	if opts.DryRun {
 		return nil
 	}
-	return createRoots(opts)
+	return createRoots(opts, hasPriorState)
 }
 
 // validateRoots is prepareRoots' data-loss guard, and runs unconditionally
@@ -161,6 +182,14 @@ func prepareRoots(opts SyncOptions, hasPriorState bool) error {
 // --yes (review finding, GLM-5.2). So once hasPriorState is true, two-way
 // gets the exact same must-already-exist guard as mirror/update, for BOTH
 // sides.
+//
+// --hash gets the same treatment (WIL-5). Its source (left) must always
+// exist, but its destination is auto-created only while the job has no
+// baseline. Once file_manifest/dir_manifest have rows, a vanished right root
+// (an unmounted share, a renamed destination) recreated empty makes
+// BuildPlan read every tracked file as "deleted remotely" and emit
+// DELETE_LOCAL for it - deleting the only remaining copy, within the default
+// delete limit for a small tree. So with a baseline, right must exist too.
 func validateRoots(opts SyncOptions, hasPriorState bool) error {
 	overlap, err := rootsOverlap(opts.Left, opts.Right)
 	if err != nil {
@@ -168,6 +197,12 @@ func validateRoots(opts SyncOptions, hasPriorState bool) error {
 	}
 	if overlap {
 		return fmt.Errorf("left and right sync roots must not be the same directory or nested inside one another: %s, %s", opts.Left, opts.Right)
+	}
+	if err := requireMounted(opts.Left, "left"); err != nil {
+		return err
+	}
+	if err := requireMounted(opts.Right, "right"); err != nil {
+		return err
 	}
 	if !opts.UseHash && opts.Mode == reconcile.FastTwoWay {
 		if !hasPriorState {
@@ -178,7 +213,33 @@ func validateRoots(opts SyncOptions, hasPriorState bool) error {
 		}
 		return requireExistingDir(opts.Right, "right")
 	}
+	if opts.UseHash && hasPriorState {
+		if err := requireExistingDir(opts.Left, "left"); err != nil {
+			return err
+		}
+		return requireExistingDir(opts.Right, "right")
+	}
 	return requireExistingDir(opts.Left, "source")
+}
+
+// requireMounted refuses a root under a mount point that has nothing
+// mounted on it right now (runtime.UnmountedMountPoint: an fstab entry on
+// Linux, /Volumes/<name> on macOS). Such a mount point is often still there
+// as an empty directory, which passes requireExistingDir and then scans as
+// an empty tree: as mirror's source it deletes the whole destination, and
+// with a baseline (two-way, --hash) it reads as "everything tracked was
+// deleted here". Checked for both roots in every mode, dry runs included,
+// and before requireExistingDir so a vanished /Volumes/<name> is reported
+// as unmounted rather than missing.
+func requireMounted(path, label string) error {
+	mountPoint, err := unmountedMountPoint(path)
+	if err != nil {
+		return fmt.Errorf("check %s mount: %w", label, err)
+	}
+	if mountPoint != "" {
+		return fmt.Errorf("%s %s is on %s, a mount point that is not mounted right now; mount the share and sync again", label, path, mountPoint)
+	}
+	return nil
 }
 
 // requireExistingDir errors unless path exists and is a real directory.
@@ -203,76 +264,6 @@ func requireExistingDir(path, label string) error {
 	return nil
 }
 
-// rootsOverlap reports whether a and b denote the same directory, or one is
-// nested inside the other - checked unconditionally for every mode
-// (including two-way, which has no source-must-exist requirement of its
-// own), since scanning a destination that lives inside its own source scans
-// the same files twice under different relative-path keys (e.g. --left
-// /data --right /data/backup: a file under backup/ is keyed "backup/foo"
-// from the left scan but "foo" from the right scan), so a reconciler sees no
-// correspondence between them and treats one side's real files as
-// extraneous on the other - mirror would then delete them.
-//
-// Symlinks are resolved via filepath.EvalSymlinks so a and b that merely
-// alias the same directory through a symlink are also caught; a path that
-// doesn't exist yet (legitimate for two-way's auto-created roots) is
-// compared on its cleaned absolute form only, since there is nothing to
-// resolve.
-func rootsOverlap(a, b string) (bool, error) {
-	absA, err := filepath.Abs(a)
-	if err != nil {
-		return false, fmt.Errorf("resolve %s: %w", a, err)
-	}
-	absB, err := filepath.Abs(b)
-	if err != nil {
-		return false, fmt.Errorf("resolve %s: %w", b, err)
-	}
-	resolvedA := resolveIfExists(absA)
-	resolvedB := resolveIfExists(absB)
-	return pathContainsOrEquals(resolvedA, resolvedB) || pathContainsOrEquals(resolvedB, resolvedA), nil
-}
-
-// resolveIfExists returns p with symlinks resolved via filepath.EvalSymlinks
-// when p exists, or p unchanged (already filepath.Abs'd by the caller) when
-// it doesn't - a path that isn't there yet has nothing to resolve, and that
-// is not an error condition here (two-way legitimately auto-creates roots).
-//
-// For a path that doesn't exist, its nearest existing ancestor is resolved
-// and the missing remainder re-appended. Otherwise a not-yet-created
-// directory under a symlinked parent (on macOS every temp dir, and /tmp
-// itself, is one) keeps its unresolved spelling while its existing
-// counterpart gets the resolved one, and the two no longer look nested.
-func resolveIfExists(p string) string {
-	rest := ""
-	for cur := p; ; {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(resolved, rest)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return p
-		}
-		rest = filepath.Join(filepath.Base(cur), rest)
-		cur = parent
-	}
-}
-
-// pathContainsOrEquals reports whether child is parent itself, or a
-// descendant of it, after both have already been made absolute (and
-// symlink-resolved where possible) by the caller.
-func pathContainsOrEquals(parent, child string) bool {
-	parent = filepath.Clean(parent)
-	child = filepath.Clean(child)
-	if parent == child {
-		return true
-	}
-	rel, err := filepath.Rel(parent, child)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 // createRoots creates whichever roots don't exist yet, and is skipped
 // entirely for --dry-run (which must not create anything on disk - not
 // even an empty destination directory, since that's still a real mutation
@@ -283,7 +274,16 @@ func pathContainsOrEquals(parent, child string) bool {
 // source (opts.Left) was already validated to exist by validateRoots and
 // must never be auto-created, per the data-loss guard. two-way creates
 // both roots (see validateRoots' doc comment for why that's safe there).
-func createRoots(opts SyncOptions) error {
+//
+// With a baseline (hasPriorState) it creates nothing: validateRoots has
+// just required both roots to exist, so a root missing now vanished in
+// between, and recreating it empty would bring back exactly the "everything
+// deleted here" plan validateRoots refused. Left missing, the scan fails on
+// it instead.
+func createRoots(opts SyncOptions, hasPriorState bool) error {
+	if hasPriorState {
+		return nil
+	}
 	if !opts.UseHash && opts.Mode == reconcile.FastTwoWay {
 		if err := os.MkdirAll(opts.Left, 0o755); err != nil {
 			return fmt.Errorf("create left root: %w", err)
@@ -305,9 +305,16 @@ func confirmOrDefault(confirm func(string) bool) func(string) bool {
 }
 
 // runFastOnce executes the size+mtime fast reconciler (mirror/update/two-way).
-func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
+func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err error) {
 	var scans fs.ScanPairResult
-	var err error
+	// Reported once everything else is done - after the run's other tasks
+	// and its baseline - unless the run failed or was aborted first.
+	var unresolved []string
+	defer func() {
+		if err == nil && len(unresolved) > 0 {
+			err = unresolvedConflictsError(unresolved)
+		}
+	}()
 	var local, remote *fs.Tree
 	if opts.DryRun {
 		scans, err = scanPairForOpts(ctx, opts, nil, fs.HashNever)
@@ -357,6 +364,7 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 	// that verdict: CheckCaseAliases consults a baseline only for a hashed
 	// case-only rename, and fast state carries no hashes.
 	res := reconcile.FastCompare(opts.Mode, left, right, prev, skipped)
+	unresolved = res.Unresolved
 
 	// --dry-run prints the same summary the interactive confirm would show
 	// and exits before anything is mutated - it must not require --yes (no
@@ -364,35 +372,88 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 	// or persist two-way's job state, or the next real run would compute
 	// its diff against a baseline that never actually happened.
 	if opts.DryRun {
-		fmt.Println(fastSummary(opts, res.Tasks))
+		fmt.Println(fastSummary(opts, res.Tasks, res.Unresolved...))
 		return nil
 	}
+
+	var deferred []reconcile.FastTask
 
 	// Nothing to do: report it, but don't ask "continue with the file
 	// transfers?" about zero transfers, or start an empty progress bar.
 	// Two-way state is still persisted below - a first run over two
 	// already-identical trees must still establish its baseline.
 	if len(res.Tasks) == 0 {
-		fmt.Println(fastSummary(opts, res.Tasks))
+		fmt.Println(fastSummary(opts, res.Tasks, res.Unresolved...))
 	} else {
 		if !opts.Assume {
-			if !confirmOrDefault(opts.Confirm)(fastSummary(opts, res.Tasks)) {
+			if !confirmOrDefault(opts.Confirm)(fastSummary(opts, res.Tasks, res.Unresolved...)) {
 				return ErrAborted
 			}
-		} else if err := checkFastDeleteLimit(opts.MaxDelete, res.Tasks, len(left), len(right)); err != nil {
-			return unattendedDeleteLimitError(err)
+		} else {
+			if err := checkFastDeleteLimit(opts.MaxDelete, res.Tasks, len(left), len(right)); err != nil {
+				return unattendedDeleteLimitError(err)
+			}
+			// No confirm prompt showed the summary: still list what
+			// needs the user.
+			if len(res.Unresolved) > 0 {
+				fmt.Println(unresolvedSummary(opts, res.Unresolved))
+			}
 		}
-		if err := execute.RunFastTasksInTrees(ctx, opts.Workers, local, remote, res.Tasks, opts.Progress, opts.Trash); err != nil {
+		scan := &execute.FastScan{Left: scans.Local.Files, Right: scans.Remote.Files}
+		deferred, err = execute.RunFastTasksChecked(ctx, opts.Workers, local, remote, res.Tasks, scan, opts.Progress, opts.Trash)
+		if err != nil {
 			return fmt.Errorf("run fast tasks: %w", err)
 		}
 	}
 
 	if opts.Mode == reconcile.FastTwoWay {
+		keepPreviousBaseline(res.NewState, prev, deferred)
 		if err := repo.Replace(ctx, stateKey(opts), res.NewState); err != nil {
 			return fmt.Errorf("persist job state: %w", err)
 		}
 	}
+	if len(deferred) > 0 {
+		return deferredTasksError(deferred)
+	}
 	return nil
+}
+
+// keepPreviousBaseline puts back, for every path a deferred task touched,
+// the baseline the run started from (or none, if it had none): the task
+// did not happen, so recording its planned outcome would make the next run
+// read the untouched side as already in sync and the changed side as the
+// only edit - overwriting what the deferral protected. With the old
+// baseline, the next run sees what really changed (e.g. both sides: a
+// conflict, keeping both).
+func keepPreviousBaseline(newState, prev map[string]db.JobFileState, deferred []reconcile.FastTask) {
+	for _, task := range deferred {
+		for _, p := range []string{task.RelPath, task.OldRelPath} {
+			if p == "" {
+				continue
+			}
+			if old, ok := prev[p]; ok {
+				newState[p] = old
+			} else {
+				delete(newState, p)
+			}
+		}
+	}
+}
+
+// deferredTasksError reports tasks skipped because their destination
+// changed after the scan (WIL-6). The run's other tasks completed; running
+// sync again plans against what is there now.
+func deferredTasksError(deferred []reconcile.FastTask) error {
+	const show = 10
+	paths := make([]string, 0, show)
+	for i, task := range deferred {
+		if i == show {
+			paths = append(paths, fmt.Sprintf("and %d more", len(deferred)-show))
+			break
+		}
+		paths = append(paths, task.RelPath)
+	}
+	return fmt.Errorf("%d action(s) deferred because the destination changed after the scan (%s); run sync again to pick up those changes", len(deferred), strings.Join(paths, ", "))
 }
 
 // unattendedDeleteLimitError adds what to do about a --yes run refused by
@@ -477,7 +538,11 @@ func scanRootOrEmpty(ctx context.Context, root string, manifest map[string]db.Ma
 func toJobFileStates(files map[string]fs.FileEntry) map[string]db.JobFileState {
 	out := make(map[string]db.JobFileState, len(files))
 	for path, f := range files {
-		out[path] = db.JobFileState{Path: path, Size: f.Size, Mtime: f.Mtime}
+		st := db.JobFileState{Path: path, Size: f.Size, Mtime: f.Mtime}
+		if !f.ModTime.IsZero() {
+			st.Nsec, st.HasNsec = int64(f.ModTime.Nanosecond()), true
+		}
+		out[path] = st
 	}
 	return out
 }
@@ -494,15 +559,20 @@ const summaryPathCap = 20
 // for a destructive mirror run this prompt is the only safety gate, and the
 // user needs to see WHICH files, not just how many. Destructive types
 // (DeleteL/DeleteR) are listed first, before the copies/moves.
-func fastSummary(opts SyncOptions, tasks []reconcile.FastTask) string {
+func fastSummary(opts SyncOptions, tasks []reconcile.FastTask, unresolved ...string) string {
 	var b strings.Builder
-	if len(tasks) == 0 {
+	switch {
+	case len(tasks) == 0 && len(unresolved) == 0:
 		fmt.Fprintf(&b, "sync %q (%s): no changes", opts.Name, opts.Mode)
-	} else {
+	case len(unresolved) == 0:
 		fmt.Fprintf(&b, "sync %q (%s): %d task(s)", opts.Name, opts.Mode, len(tasks))
+	default:
+		fmt.Fprintf(&b, "sync %q (%s): %d task(s), %d unresolved conflict(s)", opts.Name, opts.Mode, len(tasks), len(unresolved))
 	}
 	leftRole, rightRole := fastRootRoles(opts.Mode)
 	appendRoots(&b, opts, leftRole, rightRole)
+	// Listed first: they need the user, and stay until resolved by hand.
+	appendUnresolvedGroup(&b, unresolved)
 	if len(tasks) == 0 {
 		return b.String()
 	}
@@ -809,4 +879,16 @@ func robustActionLabel(at reconcile.ActionType) string {
 		return string(at)
 	}
 	return string(at) + " (" + desc + ")"
+}
+
+// checkHashMode refuses --hash with a one-way mode (WIL-10). The hash
+// engine is a three-way, two-way reconciler: it would download a
+// right-only file under `update` and delete from the right what the left
+// lost under `mirror`, whatever mode was asked for. Refused before anything
+// is opened, read or changed. Mode "" (library callers) means two-way.
+func checkHashMode(opts SyncOptions) error {
+	if opts.UseHash && (opts.Mode == reconcile.FastMirror || opts.Mode == reconcile.FastUpdate) {
+		return fmt.Errorf("--hash runs a two-way reconciliation and cannot honor mode %q; use --mode two-way, or drop --hash for a one-way sync", opts.Mode)
+	}
+	return nil
 }

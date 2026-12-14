@@ -79,6 +79,13 @@ func (t *Trash) RemoveFrom(source *Tree, rel string, check EntryCheck) error {
 		return err
 	}
 	if !info.Mode().IsRegular() {
+		// A non-regular entry where the caller expected its scanned file is
+		// the caller's precondition failing: report that, not a refusal.
+		if check != nil {
+			if err := check(source, rel); err != nil {
+				return err
+			}
+		}
 		return fmt.Errorf("refusing to remove non-regular entry: %s", rel)
 	}
 	claimed, held, _, finish, err := claimEntry(parent, leaf)
@@ -93,6 +100,11 @@ func (t *Trash) RemoveFrom(source *Tree, rel string, check EntryCheck) error {
 		return finish(err)
 	}
 	if !SameEntry(info, current) || !current.Mode().IsRegular() {
+		if check != nil {
+			if err := check(claimed, held); err != nil {
+				return finish(err)
+			}
+		}
 		return finish(fmt.Errorf("entry changed before removal: %s", rel))
 	}
 	if check != nil {

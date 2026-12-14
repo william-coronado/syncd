@@ -101,6 +101,11 @@ func Open(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate job_state schema: %w", err)
 	}
+	// Sub-second mtime (WIL-8); NULL in rows an older syncd wrote.
+	if err := addColumn(db, "job_state", "mtime_nsec", addMtimeNsecColumn); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate job_state schema (mtime_nsec): %w", err)
+	}
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS dir_manifest (
 			path TEXT PRIMARY KEY
@@ -133,6 +138,34 @@ func restrictToOwner(path string) {
 
 // hasColumn reports whether table has a column named column. Both names
 // are bound as parameters to the pragma_table_info table-valued function.
+// addMtimeNsecColumn adds job_state's sub-second mtime (WIL-8).
+const addMtimeNsecColumn = `ALTER TABLE job_state ADD COLUMN mtime_nsec INTEGER`
+
+// addColumn runs alter - a fixed ALTER TABLE statement adding column to
+// table - unless the column is there. The statement is a constant, never
+// built from strings: identifiers cannot be bound as parameters. Two
+// processes can open the same pre-migration database at once and both see
+// the column missing; the one whose ALTER loses the race then finds it
+// present and carries on.
+func addColumn(db *sql.DB, table, column, alter string) error {
+	has, err := columnExists(db, table, column)
+	if err != nil || has {
+		return err
+	}
+	_, alterErr := db.Exec(alter)
+	if alterErr == nil {
+		return nil
+	}
+	if has, err := hasColumn(db, table, column); err == nil && has {
+		return nil
+	}
+	return alterErr
+}
+
+// columnExists is hasColumn, a seam so a test can make addColumn see the
+// stale "missing" answer the losing process in a migration race sees.
+var columnExists = hasColumn
+
 func hasColumn(db *sql.DB, table, column string) (bool, error) {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n); err != nil {

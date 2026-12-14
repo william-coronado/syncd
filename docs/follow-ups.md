@@ -25,9 +25,10 @@ not the hot path. Revisit only if previewing a large tree over SMB feels slow.
 
 `internal/app/sync_once.go` — the preview's "missing root → treat as empty"
 fallback can't tell a destination that was never created from an SMB mount that
-disappeared. Preview-only and mutation-free, and real runs are unaffected
-(`ScanTree` still aborts on a missing root, which is how a vanished mount is
-detected). Would matter only if dry-run output were ever trusted for automation.
+disappeared. It now applies only to jobs with no baseline: once two-way
+`job_state` or `--hash` manifest rows exist, `validateRoots` refuses a missing
+root for the preview and the real run alike (WIL-5), so the fallback can no
+longer preview deletes. Without a baseline an empty side only produces copies.
 
 ### 9. Scan-issue logging is one `Warn` per side per cycle, forever
 
@@ -218,7 +219,21 @@ another spelling between the listing and the claim is restored under the
 listed one. Done = read the stored name with `getattrlistat(ATTR_CMN_NAME)`
 (not exported by `x/sys/unix`), or cache one listing per directory per cycle.
 
-### 37. Go 1.26 stamps the wrong revision in a linked git worktree
+### 37. Root overlap misses a root under a bind mount of the other's subdirectory
+
+`internal/app/roots_overlap.go` (`rootContains`) — containment is found by
+walking up from one root's directory looking for the other's by identity. A
+Linux bind mount that exposes a directory *inside* root A at another path,
+with root B beneath that mount, is not caught: the walk up from B follows the
+mount's own path and never reaches A. A bind mount of A itself, or the same
+directory under two names, is caught. Rare for a sync pair and not caught by
+the string comparison this replaced either. Done = also compare each
+directory on B's walk against A's mount table entries (`/proc/self/mountinfo`
+root field), or reject a root that is itself under a bind mount. Also
+accepted: two concurrent processes creating roots during the check, which
+any validate-then-create sequence shares.
+
+### 38. Go 1.26 stamps the wrong revision in a linked git worktree
 
 `syncd version` reports what `go build` stamps unless the build overrides
 it. With Go 1.26.11, a linked worktree nested inside its main checkout (as

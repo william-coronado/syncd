@@ -33,13 +33,16 @@ func runConflict(state SyncState, action reconcile.Action) Result {
 		return Result{Action: action, Error: err}
 	}
 	conflictName := filepath.FromSlash(conflictRel)
+	// Each copy must deliver the scanned version it is recorded as (WIL-9):
+	// the remote canonical under the original name, the local version as
+	// the conflict copy on both sides.
 	preserve := func(held *fs.Tree, leaf string) error {
-		return fs.CopyChecked(held, leaf, state.LocalTree, conflictName, false, nil, nil)
+		return fs.CopyVerified(held, leaf, state.LocalTree, conflictName, false, nil, nil, scannedContent(local))
 	}
-	if err := fs.CopyChecked(state.RemoteTree, rel, state.LocalTree, rel, true, checkObserved(local), preserve); err != nil {
+	if err := fs.CopyVerified(state.RemoteTree, rel, state.LocalTree, rel, true, checkObserved(local), preserve, scannedContent(remote)); err != nil {
 		return Result{Action: action, Error: fmt.Errorf("download remote canonical for conflict: %w", err)}
 	}
-	if err := fs.CopyChecked(state.LocalTree, conflictName, state.RemoteTree, conflictName, false, nil, nil); err != nil {
+	if err := fs.CopyVerified(state.LocalTree, conflictName, state.RemoteTree, conflictName, false, nil, nil, scannedContent(local)); err != nil {
 		return Result{Action: action, Error: fmt.Errorf("upload conflict copy to remote: %w", err)}
 	}
 

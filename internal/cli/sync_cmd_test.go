@@ -332,7 +332,7 @@ func TestHashSync_TwoJobsSharingARelPathDoNotCorruptEachOther(t *testing.T) {
 			Name:    name,
 			Left:    left,
 			Right:   right,
-			Mode:    reconcile.FastMirror, // ignored by the --hash/robust path
+			Mode:    reconcile.FastTwoWay, // --hash runs two-way only (WIL-10)
 			UseHash: true,
 			Assume:  true,
 			Workers: 2,

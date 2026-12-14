@@ -194,8 +194,12 @@ func TestSyncOnce_MaxDeleteGuardsUnattendedRunsOnly(t *testing.T) {
 		t.Run(fmt.Sprintf("hash=%v", useHash), func(t *testing.T) {
 			left, right := t.TempDir(), t.TempDir()
 			writeFiles(t, left, 20)
+			mode := reconcile.FastMirror
+			if useHash {
+				mode = reconcile.FastTwoWay // --hash runs two-way only (WIL-10)
+			}
 			opts := SyncOptions{
-				Name: "t", Left: left, Right: right, Mode: reconcile.FastMirror, UseHash: useHash,
+				Name: "t", Left: left, Right: right, Mode: mode, UseHash: useHash,
 				Assume: true, Workers: 2, DBPath: filepath.Join(t.TempDir(), "m.db"),
 				MaxDelete: mustLimit(t, "50%"),
 			}
