@@ -89,12 +89,27 @@ func (l DeleteLimit) String() string {
 	return "off"
 }
 
-// Check returns an ErrDeleteLimit error naming side if deleting deletes of
+// DeleteLimitError is the error Check returns: which side went over, by
+// how much, against which limit. It matches ErrDeleteLimit with errors.Is.
+type DeleteLimitError struct {
+	Side    string // the side named to Check ("left", "right", "local", "remote")
+	Deletes int    // deletions planned there
+	Total   int    // files there the limit was judged against
+	Limit   string // the limit, as --max-delete spells it
+}
+
+func (e *DeleteLimitError) Error() string {
+	return fmt.Sprintf("%s: this run would delete %d of %d file(s) from %s (--max-delete %s); nothing was changed",
+		ErrDeleteLimit, e.Deletes, e.Total, e.Side, e.Limit)
+}
+
+func (e *DeleteLimitError) Unwrap() error { return ErrDeleteLimit }
+
+// Check returns a *DeleteLimitError naming side if deleting deletes of
 // total files there exceeds l, else nil.
 func (l DeleteLimit) Check(side string, deletes, total int) error {
 	if !l.Exceeded(deletes, total) {
 		return nil
 	}
-	return fmt.Errorf("%w: this run would delete %d of %d file(s) from %s (--max-delete %s); nothing was changed",
-		ErrDeleteLimit, deletes, total, side, l)
+	return &DeleteLimitError{Side: side, Deletes: deletes, Total: total, Limit: l.String()}
 }

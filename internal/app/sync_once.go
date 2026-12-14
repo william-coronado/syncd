@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"syncd/internal/db"
 	"syncd/internal/execute"
@@ -68,13 +70,32 @@ type SyncOptions struct {
 	StateDir string
 	// reserved is what SyncOnce derived from StateDir and DBPath.
 	reserved []fs.ReservedPath
+	// Report, if set, is filled with a machine-readable account of the
+	// job (see JobReport): `sync --json`.
+	Report *JobReport
+	// Out receives the human-readable summaries SyncOnce prints (dry-run
+	// previews, "no changes", unresolved conflicts). nil means os.Stdout;
+	// `sync --json` points it at stderr to keep stdout for the JSON.
+	Out io.Writer
+	// Quiet stops the --hash engine's progress lines ("scan local: ...")
+	// from going to stdout. Warnings and errors still reach stderr.
+	Quiet bool
+}
+
+func (opts SyncOptions) out() io.Writer {
+	if opts.Out != nil {
+		return opts.Out
+	}
+	return os.Stdout
 }
 
 // SyncOnce runs a single fast job (mirror/update/two-way). If opts.UseHash
 // is true it instead runs the robust three-way (hash-based) engine for this
 // one job, reusing the same scan/plan/execute/manifest-update shape as
 // app.Run's always-on loop.
-func SyncOnce(ctx context.Context, opts SyncOptions) error {
+func SyncOnce(ctx context.Context, opts SyncOptions) (err error) {
+	opts.Report.start(opts)
+	defer func() { opts.Report.finish(err) }()
 	if opts.Workers < 1 {
 		opts.Workers = 1
 	}
@@ -383,6 +404,7 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err erro
 	// case-only rename, and fast state carries no hashes.
 	res := reconcile.FastCompare(opts.Mode, left, right, prev, skipped)
 	unresolved = res.Unresolved
+	opts.Report.planFast(res.Tasks, res.Unresolved)
 
 	// --dry-run prints the same summary the interactive confirm would show
 	// and exits before anything is mutated - it must not require --yes (no
@@ -390,7 +412,7 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err erro
 	// or persist two-way's job state, or the next real run would compute
 	// its diff against a baseline that never actually happened.
 	if opts.DryRun {
-		fmt.Println(fastSummary(opts, res.Tasks, res.Unresolved...))
+		fmt.Fprintln(opts.out(), fastSummary(opts, res.Tasks, res.Unresolved...))
 		return nil
 	}
 
@@ -401,7 +423,7 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err erro
 	// Two-way state is still persisted below - a first run over two
 	// already-identical trees must still establish its baseline.
 	if len(res.Tasks) == 0 {
-		fmt.Println(fastSummary(opts, res.Tasks, res.Unresolved...))
+		fmt.Fprintln(opts.out(), fastSummary(opts, res.Tasks, res.Unresolved...))
 	} else {
 		if !opts.Assume {
 			if !confirmOrDefault(opts.Confirm)(fastSummary(opts, res.Tasks, res.Unresolved...)) {
@@ -414,11 +436,22 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err erro
 			// No confirm prompt showed the summary: still list what
 			// needs the user.
 			if len(res.Unresolved) > 0 {
-				fmt.Println(unresolvedSummary(opts, res.Unresolved))
+				fmt.Fprintln(opts.out(), unresolvedSummary(opts, res.Unresolved))
 			}
 		}
 		scan := &execute.FastScan{Left: scans.Local.Files, Right: scans.Remote.Files}
-		deferred, err = execute.RunFastTasksChecked(ctx, opts.Workers, local, remote, res.Tasks, scan, opts.Progress, opts.Trash)
+		var onFailure func(reconcile.FastTask, error)
+		if opts.Report != nil {
+			var mu sync.Mutex // called from the executor's workers
+			onFailure = func(t reconcile.FastTask, err error) {
+				mu.Lock()
+				defer mu.Unlock()
+				opts.Report.fail(fastReportAction(t), err)
+			}
+		}
+		opts.Report.setExecuted()
+		deferred, err = execute.RunFastTasksObserved(ctx, opts.Workers, local, remote, res.Tasks, scan, opts.Progress, opts.Trash, onFailure)
+		opts.Report.deferFast(deferred)
 		if err != nil {
 			return fmt.Errorf("run fast tasks: %w", err)
 		}
@@ -776,7 +809,8 @@ func runRobustOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 		skipped := mergeSkipSet(scans.Local, scans.Remote)
 		plan := reconcile.BuildPlan(scans.Local.Files, scans.Remote.Files, manifest, skipped)
 		dirOps := visibleDirOps(planDirectories(scans.Local.Dirs, scans.Remote.Dirs, dirBaseline, skipped))
-		fmt.Println(robustSummary(opts, nonNoOpActions(plan), dirOps...))
+		opts.Report.planRobust(nonNoOpActions(plan), dirOps)
+		fmt.Fprintln(opts.out(), robustSummary(opts, nonNoOpActions(plan), dirOps...))
 		return nil
 	}
 
@@ -786,18 +820,38 @@ func runRobustOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 		confirmPlan = func(actions []reconcile.Action, dirOps []DirOp) bool {
 			summary := robustSummary(opts, actions, dirOps...)
 			if len(actions) == 0 && len(dirOps) == 0 {
-				fmt.Println(summary)
+				fmt.Fprintln(opts.out(), summary)
 				return true
 			}
 			return confirm(summary)
 		}
 	}
 
-	logger, err := runtime.NewLogger(false, "")
+	logger, err := runtime.NewLogger(opts.Quiet, "")
 	if err != nil {
 		return fmt.Errorf("create logger: %w", err)
 	}
 	defer logger.Close()
+
+	planned := false
+	var onPlan func([]reconcile.Action, []DirOp)
+	var onFailed func(reconcile.Action, error)
+	if opts.Report != nil {
+		onPlan = opts.Report.planRobust
+		onFailed = func(a reconcile.Action, err error) { opts.Report.fail(robustReportAction(a), err) }
+	}
+	// RunRobustOnce asks ConfirmPlan only once the plan passed the delete
+	// limit; reaching it (or no prompt at all) means the plan runs.
+	if confirmPlan != nil && opts.Report != nil {
+		ask := confirmPlan
+		confirmPlan = func(actions []reconcile.Action, dirOps []DirOp) bool {
+			ok := ask(actions, dirOps)
+			if ok {
+				opts.Report.setExecuted()
+			}
+			return ok
+		}
+	}
 
 	// As in the fast path, the limit applies to unattended runs only.
 	var maxDelete reconcile.DeleteLimit
@@ -817,7 +871,22 @@ func runRobustOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 		Policy:      fs.HashAlways,
 		ConfirmPlan: confirmPlan,
 		Reserved:    opts.reserved,
+		OnPlan: func(actions []reconcile.Action, dirOps []DirOp) {
+			planned = true
+			if onPlan != nil {
+				onPlan(actions, dirOps)
+			}
+		},
+		OnActionFailed: onFailed,
 	})
+	if opts.Report != nil {
+		opts.Report.FailedOperations = failures
+		// Unattended: a plan that passed the delete limit ran, even if
+		// the cycle then failed.
+		if confirmPlan == nil && planned && !errors.Is(runErr, reconcile.ErrDeleteLimit) {
+			opts.Report.setExecuted()
+		}
+	}
 	if errors.Is(runErr, ErrAborted) {
 		return ErrAborted
 	}

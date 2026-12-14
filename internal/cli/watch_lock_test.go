@@ -27,7 +27,7 @@ func TestSyncAndWatchShareLock(t *testing.T) {
 	}
 	cfg := app.WatchConfig{LocalRoot: left, RemoteRoot: right, Silent: true, NoTrash: true}
 	err = app.RunWatch(context.Background(), cfg, func(ctx context.Context, p app.RobustParams, m *fs.IgnoreMatcher, cfg app.WatchConfig) error {
-		err := runSyncJob(ctx, SyncJob{Name: "review", Left: left, Right: right, Mode: "mirror"}, syncRunOptions{Assume: true, DryRun: true, JobsDBPath: filepath.Join(t.TempDir(), "jobs.db")})
+		err := runSyncJob(ctx, SyncJob{Name: "review", Left: left, Right: right, Mode: "mirror"}, syncRunOptions{Assume: true, DryRun: true, JobsDBPath: filepath.Join(t.TempDir(), "jobs.db")}, nil)
 		if err == nil || !strings.Contains(err.Error(), "lock already held") {
 			return fmt.Errorf("sync acquired a second lock while watch still holds its lock for identical canonical roots")
 		}

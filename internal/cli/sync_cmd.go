@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -38,6 +41,7 @@ var (
 	syncMaxDelete string
 	syncNoTrash   bool
 	syncTrashDays int
+	syncJSON      bool
 )
 
 // syncCmd is the ad-hoc/fast path of the merged tool: `syncd sync`. It runs
@@ -70,6 +74,7 @@ func init() {
 	syncCmd.Flags().StringVar(&syncMaxDelete, "max-delete", reconcile.DefaultDeleteLimit, maxDeleteUsage+"; applies with --yes (the confirm prompt is the gate otherwise)")
 	syncCmd.Flags().BoolVar(&syncNoTrash, "no-trash", false, noTrashUsage)
 	syncCmd.Flags().IntVar(&syncTrashDays, "trash-days", defaultTrashDays, trashDaysUsage)
+	syncCmd.Flags().BoolVar(&syncJSON, "json", false, "Print one JSON document describing every job (plan, outcome, failures) on stdout; summaries, prompts and errors go to stderr")
 
 	rootCmd.AddCommand(syncCmd)
 }
@@ -109,6 +114,17 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 	if syncTrashDays < 0 {
 		return errors.New("--trash-days must be >= 0")
 	}
+	if syncJSON {
+		// stdout carries only the JSON document: every pterm message
+		// (warnings, per-job notices) goes to stderr, unstyled.
+		pterm.SetDefaultOutput(os.Stderr)
+		pterm.DisableStyling()
+		defer func() {
+			pterm.SetDefaultOutput(os.Stdout)
+			pterm.EnableStyling()
+		}()
+	}
+
 	var trash *fs.Trash
 	if !syncNoTrash && !syncDryRun {
 		stateDir, err := syncdStateDir()
@@ -129,6 +145,8 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 	defer stop()
 
 	return runSyncJobs(ctx, jobs, syncRunOptions{
+		JSON:       syncJSON,
+		Stdout:     cmd.OutOrStdout(),
 		UseHash:    syncUseHash,
 		Assume:     syncAssume,
 		DryRun:     syncDryRun,
@@ -184,6 +202,58 @@ type syncRunOptions struct {
 	// MaxDelete and Trash are passed through to app.SyncOptions.
 	MaxDelete reconcile.DeleteLimit
 	Trash     *fs.Trash
+	// JSON prints one syncJSONDocument on Stdout and keeps everything else
+	// (summaries, prompts, per-job messages) on stderr, with no progress
+	// bar or terminal formatting.
+	JSON   bool
+	Stdout io.Writer
+	// confirm replaces the interactive prompt (tests, --json).
+	confirm func(summary string) bool
+}
+
+// syncJSONDocument is `syncd sync --json`'s output: one document for the
+// whole invocation, written once every job has finished.
+type syncJSONDocument struct {
+	// Version is the document format's version; it changes only when a
+	// field is removed or changes meaning.
+	Version int              `json:"version"`
+	DryRun  bool             `json:"dry_run"`
+	Jobs    []*app.JobReport `json:"jobs"`
+	// Summary counts jobs per status.
+	Summary map[app.JobStatus]int `json:"summary"`
+}
+
+func writeSyncJSON(w io.Writer, dryRun bool, reports []*app.JobReport) error {
+	doc := syncJSONDocument{Version: 1, DryRun: dryRun, Jobs: reports, Summary: map[app.JobStatus]int{}}
+	if doc.Jobs == nil {
+		doc.Jobs = []*app.JobReport{}
+	}
+	for _, r := range reports {
+		doc.Summary[r.Status]++
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(doc)
+}
+
+// stdinConfirm is --json's confirmation: the summary and question go to
+// stderr, the answer is a line read from stdin ("y" or "yes" proceeds; any
+// other answer, or end of input, declines). Shared across a batch's jobs.
+type stdinConfirm struct {
+	in  *bufio.Reader
+	err io.Writer
+}
+
+func (c *stdinConfirm) confirm(summary string) bool {
+	fmt.Fprintln(c.err, summary)
+	fmt.Fprint(c.err, "Do you want to continue with the file transfers? [y/N]: ")
+	line, _ := c.in.ReadString('\n')
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true
+	}
+	fmt.Fprintln(c.err)
+	return false
 }
 
 // runSyncJobs runs every job in turn and reports a per-job outcome. A job
@@ -191,12 +261,45 @@ type syncRunOptions struct {
 // not abort the rest of the batch, since distinct jobs are independent and
 // may legitimately run concurrently (e.g. from a cron overlap or a second
 // invocation).
-func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) error {
+func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) (err error) {
 	var failures, unresolved int
+	var reports []*app.JobReport
+	if ropts.JSON {
+		if ropts.Stdout == nil {
+			ropts.Stdout = os.Stdout
+		}
+		if ropts.confirm == nil {
+			ropts.confirm = (&stdinConfirm{in: bufio.NewReader(os.Stdin), err: os.Stderr}).confirm
+		}
+		// Written even when a job failed: the document is how a script
+		// learns which one, and why.
+		defer func() {
+			if werr := writeSyncJSON(ropts.Stdout, ropts.DryRun, reports); werr != nil && err == nil {
+				err = fmt.Errorf("write JSON report: %w", werr)
+			}
+		}()
+	}
 	for _, job := range jobs {
+		if ropts.JSON {
+			report := &app.JobReport{}
+			runErr := runSyncJob(ctx, job, ropts, report)
+			if report.Status == "" { // failed before SyncOnce started
+				report = app.FailedJobReport(job.Name, job.Left, job.Right, job.Mode, ropts.UseHash, runErr)
+			}
+			reports = append(reports, report)
+			switch {
+			case errors.Is(runErr, app.ErrAborted):
+			case errors.Is(runErr, app.ErrUnresolvedConflicts):
+				unresolved++
+			case runErr != nil:
+				failures++
+				fmt.Fprintf(os.Stderr, "sync job %q failed: %v\n", job.Name, runErr)
+			}
+			continue
+		}
 		pterm.DefaultSection.Println("sync job: " + job.Name)
 
-		runErr := runSyncJob(ctx, job, ropts)
+		runErr := runSyncJob(ctx, job, ropts, nil)
 		switch {
 		case errors.Is(runErr, app.ErrAborted):
 			pterm.Warning.Printf("sync job %q aborted by user\n", job.Name)
@@ -231,7 +334,7 @@ func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) erro
 // sync` had no lock at all before this; jobStateKey-derived locking still
 // let same-tree jobs under different names race - review finding, GPT-5.6
 // Sol).
-func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions) error {
+func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions, report *app.JobReport) error {
 	mode, err := parseFastMode(job.Mode)
 	if err != nil {
 		return fmt.Errorf("job %q: %w", job.Name, err)
@@ -271,7 +374,7 @@ func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions) error {
 	// the fast path, which actually drives it - and never for --dry-run,
 	// which never executes anything for the bar to track.
 	var progress execute.ProgressSink
-	if !ropts.UseHash && !ropts.DryRun {
+	if !ropts.UseHash && !ropts.DryRun && !ropts.JSON {
 		progress = newPtermProgressSink()
 	}
 
@@ -301,6 +404,15 @@ func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions) error {
 		StateDir:  app.DefaultStateDir(),
 
 		HighlightPath: summaryPathHighlighter(),
+	}
+	if ropts.confirm != nil {
+		opts.Confirm = ropts.confirm
+	}
+	if ropts.JSON {
+		opts.Report = report
+		opts.Out = os.Stderr
+		opts.Quiet = true
+		opts.HighlightPath = nil
 	}
 
 	return app.SyncOnce(ctx, opts)

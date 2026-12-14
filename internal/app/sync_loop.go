@@ -66,6 +66,13 @@ type RobustParams struct {
 	// Rehash, if set, makes the next cycle that scans a path whose verified
 	// copy failed hash it afresh (see RehashSet). nil trusts the cache.
 	Rehash *RehashSet
+	// OnPlan, if set, is shown the same plan ConfirmPlan would be, before
+	// the delete limit is checked, so a refused plan is seen too. Full
+	// cycles only (RunRobustOnce).
+	OnPlan func(actions []reconcile.Action, dirOps []DirOp)
+	// OnActionFailed, if set, is told about each file action that failed
+	// (it is also logged). It is called from the cycle's goroutine.
+	OnActionFailed func(reconcile.Action, error)
 	// Reserved are root-relative paths of syncd's own state that lie inside
 	// a root (see ReservedStatePaths): excluded from every scan, on both
 	// sides, whatever .syncdignore says.
@@ -277,6 +284,9 @@ func RunRobustOnce(ctx context.Context, p RobustParams) (reconcile.Plan, int, er
 	// same scan-time view the apply step always used), so the confirm can
 	// show directory operations too.
 	dirOps := planDirectories(scans.Local.Dirs, scans.Remote.Dirs, dirBaseline, skipped)
+	if p.OnPlan != nil {
+		p.OnPlan(execActions, visibleDirOps(dirOps))
+	}
 	approved, err := p.checkDeleteLimit(execActions, func() (int, error) { return len(manifest), nil })
 	if err != nil {
 		return plan, 0, err
@@ -300,7 +310,7 @@ func RunRobustOnce(ctx context.Context, p RobustParams) (reconcile.Plan, int, er
 	p.recordDeletes(results, approved)
 	p.Rehash.addFailed(results)
 
-	upserts, deletes, failures := collectManifestUpdates(results, p.Logger)
+	upserts, deletes, failures := collectManifestUpdates(results, p.Logger, p.OnActionFailed)
 
 	dirsToAdd, dirsToRemove, dirFailures := applyDirOps(p.Logger, local, remote, dirOps, dirRemoval{matcher: matcher, trash: p.Trash})
 	failures += dirFailures
@@ -396,12 +406,15 @@ func noopManifestUpdates(plan reconcile.Plan, localFiles, remoteFiles map[string
 // appending directly. Extracted from RunRobustOnce so RunRobustScoped can
 // reuse the exact same dedup logic; behavior is unchanged from its inline
 // original.
-func collectManifestUpdates(results []execute.Result, logger *runtime.Logger) (upserts []db.ManifestRow, deletes []string, failures int) {
+func collectManifestUpdates(results []execute.Result, logger *runtime.Logger, onFailed func(reconcile.Action, error)) (upserts []db.ManifestRow, deletes []string, failures int) {
 	seenUpserts := make(map[string]db.ManifestRow)
 	seenDeletes := make(map[string]struct{})
 	for _, res := range results {
 		if res.Error != nil {
 			failures++
+			if onFailed != nil {
+				onFailed(res.Action, res.Error)
+			}
 			logger.Error("action failed", map[string]any{
 				"action": res.Action.Type,
 				"path":   res.Action.Path,
@@ -567,7 +580,7 @@ func RunRobustScoped(ctx context.Context, p RobustParams, relPaths map[string]st
 	p.recordDeletes(results, approved)
 	p.Rehash.addFailed(results)
 	scopedActionsDone()
-	upserts, deletes, failures := collectManifestUpdates(results, p.Logger)
+	upserts, deletes, failures := collectManifestUpdates(results, p.Logger, p.OnActionFailed)
 
 	var dirsToAdd, dirsToRemove []string
 	if len(subtrees) > 0 {

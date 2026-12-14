@@ -15,6 +15,10 @@ One cross-platform Go binary that merges two directory-sync tools:
 - **`syncd init`** — bootstrap local/remote roots + the remote `.synclock` canary.
 - **`syncd service install|uninstall|status`** — run `watch` as a per-user
   launchd agent (macOS) or systemd user unit (Linux).
+- **`syncd sync --json`** — one JSON document on stdout for the whole batch
+  (`app.JobReport` per job, filled by `SyncOnce` via `SyncOptions.Report`);
+  summaries, prompts and pterm output go to stderr. Keep stdout clean in
+  that mode: route new human output through `SyncOptions.Out`.
 - **`syncd verify`** — read-only BLAKE3 comparison of two trees
   (`app.Verify`): no writes, no db, no lock, no trash. Exits 0 identical,
   4 differences, 5 unreadable, 1 could not run.
