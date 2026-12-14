@@ -54,6 +54,9 @@ var newWatcher = NewWatcher
 //     changed paths (Task 11) - fast, but never walks the tree, so it can't
 //     see new empty directories or the children of a recursively-deleted
 //     local directory (fsnotify only surfaces the top-level path for those).
+//     Until the pair has a baseline (empty manifest, no whole-tree cycle
+//     yet), a batch runs a whole-tree cycle instead, so --first-sync is
+//     judged over the entire tree (WIL-13).
 //   - cfg.RemotePoll ticks -> a full RunRobustOnce (whole tree, HashIfChanged)
 //   - this is what catches writes made directly on the remote by another
 //     machine, since a network mount can't be watched by fsnotify.
@@ -152,8 +155,18 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 	// whoever (re)started the daemon can tell it is working end to end: a
 	// scoped fsnotify batch touches too little to show that.
 	firstFullDone := false
+	// initialized: this pair has a baseline, from an earlier run or from a
+	// whole-tree cycle of this one (WIL-13). Until then a local batch runs
+	// a whole-tree cycle instead of a scoped one: a scoped cycle would
+	// record a partial baseline, and every later cycle would then see a
+	// non-empty manifest and skip --first-sync for the rest of the tree.
+	initialized := manifestInitialized(ctx, p)
 	fullCycle := func(fn func() error) {
-		if guardedCycle(fn) && !firstFullDone {
+		if !guardedCycle(fn) {
+			return
+		}
+		initialized = true
+		if !firstFullDone {
 			firstFullDone = true
 			p.Logger.Printf("%s", FirstFullCycleMessage)
 		}
@@ -218,10 +231,20 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 				batches = nil
 				continue
 			}
-			guardedCycle(func() error {
-				_, err := ReconcilePaths(ctx, p, batch)
-				return err
-			})
+			if !initialized {
+				// The whole tree covers this batch's paths too.
+				fullCycle(func() error {
+					initParams := p
+					initParams.Policy = fs.HashIfChanged
+					_, _, err := app.RunRobustOnce(ctx, initParams)
+					return err
+				})
+			} else {
+				guardedCycle(func() error {
+					_, err := ReconcilePaths(ctx, p, batch)
+					return err
+				})
+			}
 			if _, ok := batch[fs.IgnoreFileName]; ok {
 				reloadIgnore(true)
 			}
@@ -265,6 +288,18 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 			})
 		}
 	}
+}
+
+// manifestInitialized reports whether the pair already has a baseline (a
+// non-empty manifest). If that cannot be read, it reports false: a
+// whole-tree cycle in place of a scoped one costs time, never correctness.
+func manifestInitialized(ctx context.Context, p app.RobustParams) bool {
+	n, err := p.Repo.Count(ctx)
+	if err != nil {
+		p.Logger.Error("watch: could not read the manifest size; local changes will run whole-tree cycles until one succeeds", map[string]any{"error": err.Error()})
+		return false
+	}
+	return n > 0
 }
 
 // drainQueuedErrors empties errs without blocking - called right after an
