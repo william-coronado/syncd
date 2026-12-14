@@ -82,32 +82,47 @@ func sameFastState(a, b db.JobFileState) bool {
 // coarsely than it needed to be, never more finely than it can be trusted;
 // at worst that is the whole-second comparison syncd always made.
 //
-// A state with MtimeNs 0 (a job_state row from before mtime_ns existed)
-// is compared at whole seconds.
+// Whole seconds are compared first, and the sub-second parts only to break
+// a tie: MtimeNs is time.UnixNano(), which wraps for times outside roughly
+// 1678-2262, so ordering absolute nanoseconds would put a file dated 1601
+// after one dated 2026. The sub-second part survives the wrap (it is
+// MtimeNs minus Mtime seconds, both wrapped alike). A state with MtimeNs 0
+// (a job_state row from before mtime_ns existed) is compared at whole
+// seconds.
 func compareMtime(a, b db.JobFileState) int {
-	if a.MtimeNs == 0 || b.MtimeNs == 0 {
-		return cmp.Compare(a.Mtime, b.Mtime)
+	if c := cmp.Compare(a.Mtime, b.Mtime); c != 0 {
+		return c
 	}
-	g := max(mtimeGranularity(a.MtimeNs), mtimeGranularity(b.MtimeNs))
-	return cmp.Compare(floorDiv(a.MtimeNs, g), floorDiv(b.MtimeNs, g))
+	subA, okA := subsecond(a)
+	subB, okB := subsecond(b)
+	if !okA || !okB {
+		return 0
+	}
+	g := max(mtimeGranularity(subA), mtimeGranularity(subB))
+	return cmp.Compare(subA/g, subB/g)
+}
+
+// subsecond returns s's nanoseconds past its whole second, if s carries
+// them.
+func subsecond(s db.JobFileState) (int64, bool) {
+	if s.MtimeNs == 0 {
+		return 0, false
+	}
+	sub := s.MtimeNs - s.Mtime*1_000_000_000
+	if sub < 0 || sub >= 1_000_000_000 {
+		return 0, false
+	}
+	return sub, true
 }
 
 // mtimeGranularity returns the largest power of ten, up to one second,
-// that divides ns.
+// that divides ns (one second for 0).
 func mtimeGranularity(ns int64) int64 {
 	g := int64(1)
 	for g < 1_000_000_000 && ns%(g*10) == 0 {
 		g *= 10
 	}
 	return g
-}
-
-func floorDiv(a, b int64) int64 {
-	q := a / b
-	if a%b != 0 && (a < 0) != (b < 0) {
-		q--
-	}
-	return q
 }
 
 // FastCompare analyzes the state of both folders and returns a list of

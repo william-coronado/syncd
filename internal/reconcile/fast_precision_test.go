@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"testing"
+	"time"
 
 	"syncd/internal/db"
 )
@@ -136,5 +137,39 @@ func TestFastTwoWay_LegacySecondResolutionBaseline(t *testing.T) {
 		map[string]db.JobFileState{"doc": at(5, 123_456_700)}, prev, SkipSet{})
 	if !hasTask(res, CopyL2R, "doc") {
 		t.Fatalf("a size change against a legacy baseline must still copy, tasks %+v", res.Tasks)
+	}
+}
+
+// fromTime is a scanned state for t, built the way toJobFileStates builds
+// it: whole seconds from Unix(), full resolution from UnixNano() - which
+// wraps for times outside roughly 1678-2262.
+func fromTime(size int64, t time.Time) db.JobFileState {
+	return db.JobFileState{Size: size, Mtime: t.Unix(), MtimeNs: t.UnixNano()}
+}
+
+// Codex review of #17: comparing absolute nanoseconds reversed the order of
+// times whose UnixNano() overflows. A source dated 1601 (the Windows epoch)
+// looked newer than a 2026 destination, and update mode copied it over.
+func TestCompareMtime_OutsideUnixNanoRange(t *testing.T) {
+	y1601 := fromTime(1, time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC))
+	y2026 := fromTime(1, time.Date(2026, 12, 14, 9, 0, 0, 500_000_000, time.UTC))
+	y2300 := fromTime(1, time.Date(2300, 6, 1, 0, 0, 0, 250_000_000, time.UTC))
+	y2300later := fromTime(1, time.Date(2300, 6, 1, 0, 0, 0, 750_000_000, time.UTC))
+
+	if got := compareMtime(y1601, y2026); got != -1 {
+		t.Errorf("1601 vs 2026 = %d, want -1", got)
+	}
+	if got := compareMtime(y2300, y2026); got != 1 {
+		t.Errorf("2300 vs 2026 = %d, want 1", got)
+	}
+	if got := compareMtime(y2300, y2300later); got != -1 {
+		t.Errorf("sub-second order in 2300 = %d, want -1", got)
+	}
+
+	res := FastCompare(FastUpdate,
+		map[string]db.JobFileState{"doc": {Size: 3, Mtime: y1601.Mtime, MtimeNs: y1601.MtimeNs}},
+		map[string]db.JobFileState{"doc": {Size: 9, Mtime: y2026.Mtime, MtimeNs: y2026.MtimeNs}}, nil, SkipSet{})
+	if hasTask(res, CopyL2R, "doc") {
+		t.Fatalf("update copied a 1601 source over a 2026 destination: %+v", res.Tasks)
 	}
 }
