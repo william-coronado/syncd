@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T6KS5V6K61ST9VAM42MSJM",
+  "strategy": "manual-commit",
+  "branch": "wcorona/wil-18-syncd-restore",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "CLAUDE.md",
+    "README.md",
+    "internal/app/restore.go",
+    "internal/app/restore_test.go",
+    "internal/cli/restore_cmd.go",
+    "internal/cli/restore_cmd_test.go",
+    "internal/fs/trash.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 46,
+    "cache_creation_tokens": 36838,
+    "cache_read_tokens": 4629573,
+    "output_tokens": 26210,
+    "api_call_count": 23
+  },
+  "redaction": {
+    "replacements": 104,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 124,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
