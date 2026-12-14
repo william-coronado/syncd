@@ -481,6 +481,20 @@ one is refused.
 rotated to `sync.log.old` (overwriting any previous one) before the next
 run's log lines are written.
 
+**State inside a sync root is never synced.** If a root contains the state
+directory - say you sync your whole home directory, which holds
+`~/.local/state/syncd` - syncd leaves that directory out of the sync on both
+sides, whatever `.syncdignore` says (a `!` pattern cannot re-include it).
+The same goes for `watch`'s `--state-dir` and for a `--db-path`,
+`--log-path` or `--lock-path` file (and the database's `-wal`/`-shm`/
+`-journal` files) that lies inside a root. Its live database, logs, locks
+and trash are therefore never copied to the other side, and a copy an older
+syncd already made there is left alone: it is neither updated, nor deleted,
+nor brought back. Only those exact locations are excluded; a neighbour such
+as `.local/state/syncd-notes` still syncs. `watch` logs the excluded paths
+at startup. A root that *is* the state directory, or lies inside it, is
+refused.
+
 `syncd watch` accepts `--state-dir`, `--db-path`, `--log-path`, and
 `--lock-path` to override any of the above. **`syncd sync` has no such
 flags** — its db paths under `~/.local/state/syncd/` (`jobs.db`, and each

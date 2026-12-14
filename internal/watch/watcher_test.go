@@ -293,3 +293,32 @@ func TestWatcherSkipsIgnoredDirSubtree(t *testing.T) {
 		t.Fatal("no batch emitted")
 	}
 }
+
+// TestWatcherDropsReservedStatePaths: a state directory inside the local
+// root (WIL-19) changes on every cycle - the log, the manifest - so its
+// events must not reach the loop, or each cycle would trigger the next.
+func TestWatcherDropsReservedStatePaths(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, ".local", "state", "syncd")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := fs.LoadIgnoreMatcher(root)
+	m.Reserve(fs.ReservedPath{Path: ".local/state/syncd"})
+	w, err := NewWatcher(root, m, 80*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	os.WriteFile(filepath.Join(state, "sync-x.log"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(root, "keep.txt"), []byte("k"), 0o644)
+	batch := <-w.Batches()
+	for p := range batch {
+		if p == ".local/state/syncd" || filepath.Dir(p) == ".local/state/syncd" {
+			t.Errorf("reserved path %s leaked into batch", p)
+		}
+	}
+	if _, ok := batch["keep.txt"]; !ok {
+		t.Error("keep.txt missing")
+	}
+}

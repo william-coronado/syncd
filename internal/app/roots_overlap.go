@@ -89,39 +89,8 @@ func locateRoot(p string) (rootLocation, error) {
 // by definition does not exist. Those names are compared the way the
 // directory's volume would look them up (sameEntryName).
 func rootContains(parent, child rootLocation) (bool, error) {
-	parentInfo, err := os.Stat(parent.existing)
-	if err != nil {
-		return false, fmt.Errorf("stat %s: %w", parent.existing, err)
-	}
-	var below []string // existing names between the match and child.existing
-	for cur := child.existing; ; {
-		info, err := os.Stat(cur)
-		if err != nil {
-			return false, fmt.Errorf("stat %s: %w", cur, err)
-		}
-		if os.SameFile(info, parentInfo) {
-			break
-		}
-		up := filepath.Dir(cur)
-		if up == cur {
-			return false, nil
-		}
-		below = append([]string{filepath.Base(cur)}, below...)
-		cur = up
-	}
-	if len(parent.missing) == 0 {
-		return true, nil
-	}
-	if len(below) > 0 || len(child.missing) < len(parent.missing) {
-		return false, nil
-	}
-	insensitive := caseInsensitiveDir(parent.existing)
-	for i, name := range parent.missing {
-		if !sameEntryName(name, child.missing[i], insensitive) {
-			return false, nil
-		}
-	}
-	return true, nil
+	_, inside, err := relativeWithin(parent, child)
+	return inside, err
 }
 
 // sameEntryName reports whether two names not yet created in one directory

@@ -173,13 +173,9 @@ addressed in the 2026-11-15 safety fixes: trash copies now open sources
 through root-confined descriptors, reject leaf symlinks with `O_NOFOLLOW`,
 and verify the opened source is a regular file.
 
-### 32. A sync root that contains the state directory syncs syncd's own files
-
-`internal/app/watch_run.go`, `internal/cli/sync_cmd.go` — if a root contains
-`~/.local/state/syncd` (e.g. syncing the whole home directory), the trash -
-like the manifest and logs already did before the trash existed - is scanned
-and copied to the other side. Done = `RunWatch`/`SyncOnce` refuse to start
-when the state directory lies inside either root (or the scanner ignores it).
+Item #32 (a root containing the state directory synced syncd's own files)
+was resolved by WIL-19: state inside either root is reserved and excluded
+from every scan on both sides (`app.ReservedStatePaths`).
 
 ### 33. A failed reinstall on macOS leaves the previous service stopped
 
