@@ -1,0 +1,72 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T47P8G8M3EE2RSV21FJGQ7",
+  "session_id": "e13f2825-efb1-492b-9e5a-de584faa9823",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-14T11:15:35.560145Z",
+  "branch": "wcorona/wil-21-run-go-checks-in-ci",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "CLAUDE.md",
+    "go.mod"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "3f208fa6f2e6",
+  "checkpoint_transcript_start": 666,
+  "transcript_lines_at_start": 666,
+  "compact_transcript_start": 64,
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 5922,
+    "cache_read_tokens": 769119,
+    "output_tokens": 2999,
+    "api_call_count": 4
+  },
+  "session_token_usage": {
+    "input_tokens": 116,
+    "cache_creation_tokens": 176452,
+    "cache_read_tokens": 8264388,
+    "output_tokens": 43681,
+    "api_call_count": 58
+  },
+  "redaction": {
+    "replacements": 52,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 72,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-goal-2026-12-14T11:06:30.930653Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "goal"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "3f208fa6f2e6",
+      "timestamp": "2026-12-14T11:06:30.930653Z",
+      "native": {
+        "command": "/goal"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/goal",
+        "default_collapsed": true
+      }
+    }
+  ]
+}
