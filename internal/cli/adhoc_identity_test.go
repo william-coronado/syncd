@@ -455,9 +455,8 @@ func TestAdHocSync_NeverAdoptsAConfiguredJobsState(t *testing.T) {
 // metacharacters; finding older hash databases must not depend on it.
 func TestAdHocHashSync_AdoptsWithGlobCharactersInHome(t *testing.T) {
 	cwd := adHocWorkspace(t)
-	// Glob metacharacters only: a "?" in a database path is a separate
-	// problem (db.Open's DSN treats it as the start of its options).
-	home := filepath.Join(t.TempDir(), "h[1]*")
+	// "?" too: db.Open once cut a path short at it (WIL-22).
+	home := filepath.Join(t.TempDir(), "h[1]*?")
 	if err := os.Mkdir(home, 0o755); err != nil {
 		t.Fatal(err)
 	}

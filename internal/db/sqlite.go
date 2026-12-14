@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -14,12 +15,29 @@ import (
 // on every new physical connection (see modernc.org/sqlite's
 // applyQueryParams), so this is how busy_timeout and journal_mode get set
 // before any of our own SQL runs.
+//
+// The path goes in as a file: URI with "%", "?" and "#" percent-encoded:
+// the driver splits its options off at the first "?", so a raw path holding
+// one would be cut short and open another file (WIL-22). SQLite decodes the
+// URI back to the exact path.
 func dsn(path string, wal bool) string {
 	q := "?_pragma=busy_timeout(5000)"
 	if wal {
 		q += "&_pragma=journal_mode(WAL)"
 	}
-	return path + q
+	return fileURI(path) + q
+}
+
+var uriEscaper = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
+
+// fileURI is path as an SQLite file: URI. An absolute path gets an empty
+// authority ("file:///abs"), so a path that itself starts with "//" is not
+// read as a host name.
+func fileURI(path string) string {
+	if filepath.IsAbs(path) {
+		return "file://" + uriEscaper.Replace(path)
+	}
+	return "file:" + uriEscaper.Replace(path)
 }
 
 // Open opens (creating if needed) the SQLite database at path.
