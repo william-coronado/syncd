@@ -415,8 +415,9 @@ if several such spellings have state, none is adopted and the run starts a
 fresh baseline, which never deletes. Once a run's own identity has a
 baseline, state left under older spellings is superseded, and a real run
 removes it. Named jobs from `~/.syncd.yaml` keep their own state, separate
-from any ad-hoc run on the same roots - even a job whose name looks like
-an ad-hoc one.
+from any ad-hoc run on the same roots. Names of the form
+`cli-<12 hex digits>` are reserved for ad-hoc runs, and a config job using
+one is refused.
 - `sync-roots-<pair>.lock` — shared by `sync` and `watch` for the same roots
 - `sync-<pair>.log` — the watch log for this root pair
 - `trash/` — files deleted from local disks (see "Delete safety")

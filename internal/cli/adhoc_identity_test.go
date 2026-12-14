@@ -13,6 +13,8 @@ import (
 	"syncd/internal/app"
 	"syncd/internal/db"
 	"syncd/internal/reconcile"
+
+	"github.com/spf13/viper"
 )
 
 // WIL-12: the ad-hoc job identity was hashed from the roots as typed, so
@@ -486,5 +488,34 @@ func TestAdHocHashSync_AdoptsWithGlobCharactersInHome(t *testing.T) {
 	}
 	if _, err := os.Stat(legacyDB); !os.IsNotExist(err) {
 		t.Fatalf("the older database was left behind (err = %v)", err)
+	}
+}
+
+// A config job may not take a name of the ad-hoc shape: the name is the job
+// part of the state key, so it could share an ad-hoc run's baseline.
+func TestResolveSyncJobs_RefusesConfigJobsWithAdHocNames(t *testing.T) {
+	resetViper(t)
+	t.Cleanup(func() { syncCfgFile, syncJobName, syncLeft, syncRight = "", "", "", "" })
+	syncLeft, syncRight, syncJobName = "", "", ""
+
+	for name, wantErr := range map[string]bool{
+		adHocJobName("/a", "/b"): true,
+		"cli-abcdef012345":       true,
+		"cli-ABCDEF012345":       false,
+		"cli-abcdef01234":        false,
+		"cli-photos":             false,
+		"backup":                 false,
+	} {
+		cfg := filepath.Join(t.TempDir(), "syncd.yaml")
+		yaml := fmt.Sprintf("jobs:\n  - name: %s\n    left: /a\n    right: /b\n    mode: two-way\n", name)
+		if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		syncCfgFile = cfg
+		viper.Reset()
+		_, err := resolveSyncJobs()
+		if gotErr := err != nil && strings.Contains(err.Error(), "reserved"); gotErr != wantErr {
+			t.Errorf("job %q: err = %v, want refused = %v", name, err, wantErr)
+		}
 	}
 }

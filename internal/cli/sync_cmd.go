@@ -281,6 +281,11 @@ func resolveSyncJobs() ([]SyncJob, error) {
 	if len(cfg.Jobs) == 0 {
 		return nil, errors.New("no jobs found in config or command line arguments; use --left/--right or a config file (~/.syncd.yaml)")
 	}
+	for _, j := range cfg.Jobs {
+		if isAdHocJobName(j.Name) {
+			return nil, fmt.Errorf("job %q: names of the form cli-<12 hex digits> are reserved for --left/--right runs, whose saved state is keyed by them; rename the job", j.Name)
+		}
+	}
 
 	if syncJobName == "" {
 		return cfg.Jobs, nil
@@ -307,6 +312,22 @@ func resolveSyncJobs() ([]SyncJob, error) {
 func adHocJobName(left, right string) string {
 	sum := sha256.Sum256([]byte(canonicalRoot(left) + "\x00" + canonicalRoot(right)))
 	return "cli-" + hex.EncodeToString(sum[:6])
+}
+
+// isAdHocJobName reports whether name has the shape adHocJobName produces.
+// Config jobs may not use it: the name is the job part of the state key, so
+// such a job could share - and overwrite - an ad-hoc run's baseline.
+func isAdHocJobName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "cli-")
+	if !ok || len(rest) != 12 {
+		return false
+	}
+	for _, c := range rest {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // canonicalRoot is root made absolute and cleaned; just cleaned if the
