@@ -12,7 +12,7 @@ func runVerify(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Cleanup(func() {
-		verifyLeft, verifyRight, verifyJSON, verifyLimit = "", "", false, 50
+		verifyLeft, verifyRight, verifyJSON, verifyLimit, verifyStateDirs = "", "", false, 50, nil
 		verifyCmd.SilenceUsage = false
 	})
 	return executeRoot(t, append([]string{"verify"}, args...)...)
@@ -110,5 +110,29 @@ func TestVerifyCmd_MissingRootExitsOne(t *testing.T) {
 	_, err := runVerify(t, "--left", left, "--right", filepath.Join(left, "..", "does-not-exist-xyz"))
 	if err == nil || exitCode(err) != 1 {
 		t.Fatalf("exit = %d (err %v)", exitCode(err), err)
+	}
+}
+
+func TestDisplayName_EscapesControlCharacters(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain/ü name.txt":  "plain/ü name.txt",
+		"new\nline.txt":     `"new\nline.txt"`,
+		"esc\x1b[31mred":    `"esc\x1b[31mred"`,
+		"rtl\u202eoverride": `"rtl\u202eoverride"`,
+	} {
+		if got := displayName(in); got != want {
+			t.Errorf("displayName(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestVerifyCmd_TextEscapesNewlineNames(t *testing.T) {
+	left, right := verifyTrees(t)
+	if err := os.WriteFile(filepath.Join(left, "two\nlines.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runVerify(t, "--left", left, "--right", right)
+	if !strings.Contains(out, `"two\nlines.txt"`) || strings.Contains(out, "two\nlines") {
+		t.Errorf("output:\n%s", out)
 	}
 }

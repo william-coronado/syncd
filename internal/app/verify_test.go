@@ -70,8 +70,9 @@ func TestVerify_OneSidedFilesAndIgnoreRules(t *testing.T) {
 	left, right := verifyPair(t)
 	writeTestFile(t, filepath.Join(left, "dir", "left-only.txt"), "l")
 	writeTestFile(t, filepath.Join(right, "right only.txt"), "r")
+	// Only the left root has the rule: it must apply to the right tree too.
+	// (.syncdignore is an ordinary file, so it is itself only on the left.)
 	writeTestFile(t, filepath.Join(left, ".syncdignore"), "*.log\n")
-	writeTestFile(t, filepath.Join(right, ".syncdignore"), "*.log\n")
 	writeTestFile(t, filepath.Join(right, "noise.log"), "ignored")
 	writeTestFile(t, filepath.Join(left, ".DS_Store"), "ignored by default")
 	if err := os.Symlink("same.txt", filepath.Join(left, "link")); err != nil {
@@ -81,7 +82,7 @@ func TestVerify_OneSidedFilesAndIgnoreRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(rep.OnlyLeft, []string{"dir/left-only.txt"}) || !reflect.DeepEqual(rep.OnlyRight, []string{"right only.txt"}) {
+	if !reflect.DeepEqual(rep.OnlyLeft, []string{".syncdignore", "dir/left-only.txt"}) || !reflect.DeepEqual(rep.OnlyRight, []string{"right only.txt"}) {
 		t.Fatalf("one-sided = %v / %v", rep.OnlyLeft, rep.OnlyRight)
 	}
 	if len(rep.Skipped) != 1 || rep.Skipped[0].Path != "link" || rep.Skipped[0].Side != "left" {
@@ -178,5 +179,35 @@ func TestVerify_RefusesMissingAndOverlappingRoots(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("Verify(%q, %q) err = %v, want %q", tc.l, tc.r, err, tc.want)
 		}
+	}
+}
+
+func TestVerify_HeldEntryIsUnreadable(t *testing.T) {
+	isolatedHome(t)
+	left, right := verifyPair(t)
+	writeTestFile(t, filepath.Join(right, ".syncd-hold-123-same.txt"), "held")
+	rep, err := Verify(context.Background(), VerifyOptions{Left: left, Right: right})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Differences() || len(rep.Unreadable) != 1 || len(rep.Skipped) != 0 {
+		t.Fatalf("report = %+v", rep)
+	}
+	if !errors.Is(rep.Err(), ErrVerifyUnreadable) {
+		t.Errorf("Err() = %v", rep.Err())
+	}
+}
+
+func TestVerify_ExtraStateDirLeftOut(t *testing.T) {
+	isolatedHome(t)
+	left, right := verifyPair(t)
+	custom := filepath.Join(right, "daemon-state")
+	writeTestFile(t, filepath.Join(custom, "manifest.db"), "live")
+	rep, err := Verify(context.Background(), VerifyOptions{Left: left, Right: right, StateDir: DefaultStateDir(), ExtraStateDirs: []string{custom}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Differences() {
+		t.Errorf("custom state dir reported: %+v", rep)
 	}
 }

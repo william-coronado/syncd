@@ -25,9 +25,16 @@ type VerifyOptions struct {
 	// (see ReservedStatePaths), so a verify of a tree that holds it does
 	// not report the live database and logs. "" reserves nothing.
 	StateDir string
+	// ExtraStateDirs are further state directories to leave out, such as
+	// a watch daemon's --state-dir.
+	ExtraStateDirs []string
 	// Progress, if set, is told how many files each side has hashed so far.
-	Progress fs.ScanPairProgressFunc
+	Progress VerifyProgressFunc
 }
+
+// VerifyProgressFunc receives Verify's progress: side is "left" or
+// "right", scanned the files hashed there so far, done true once.
+type VerifyProgressFunc func(side string, scanned int, done bool)
 
 // VerifyIssue is a path verify could not compare.
 type VerifyIssue struct {
@@ -88,6 +95,11 @@ func (r VerifyReport) Err() error {
 // the trash. Running it alongside a watch daemon is safe, but a file the
 // daemon is copying at that moment can show up as a difference.
 //
+// The result is not a point-in-time snapshot: each file is read once,
+// while the trees may be changing. A file edited on both sides during the
+// run can be reported identical, having been read before the edit on one
+// side and after it on the other. Verify trees that are at rest.
+//
 // A missing or unmounted root, overlapping roots, or a scan that fails as a
 // whole return an error and no report.
 func Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
@@ -110,8 +122,10 @@ func Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 		return VerifyReport{}, fmt.Errorf("left and right must not be the same directory or nested inside one another: %s, %s", opts.Left, opts.Right)
 	}
 	var stateDirs []string
-	if opts.StateDir != "" {
-		stateDirs = []string{opts.StateDir}
+	for _, d := range append([]string{opts.StateDir}, opts.ExtraStateDirs...) {
+		if d != "" {
+			stateDirs = append(stateDirs, d)
+		}
 	}
 	reserved, err := ReservedStatePaths([]string{opts.Left, opts.Right}, stateDirs, nil)
 	if err != nil {
@@ -160,6 +174,14 @@ func Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	}
 	if rs.err != nil {
 		return VerifyReport{}, fmt.Errorf("scan right: %w", rs.err)
+	}
+	// A share unmounted after the check above leaves its empty mount
+	// point behind, which scans as an empty tree: refuse rather than
+	// report every file as missing.
+	for _, side := range []struct{ path, label string }{{opts.Left, "left"}, {opts.Right, "right"}} {
+		if err := requireMounted(side.path, side.label); err != nil {
+			return VerifyReport{}, err
+		}
 	}
 	return compareVerified(opts.Left, opts.Right, ls.res, rs.res), nil
 }
@@ -220,14 +242,13 @@ func compareVerified(leftRoot, rightRoot string, l, r fs.ScanResult) VerifyRepor
 }
 
 // unreadableIssue tells a scan issue that hides content verify should have
-// checked (a stat, list or hash failure) from an entry syncd never syncs
-// (symlink, special file, held entry), whose absence on the other side is
-// expected.
+// checked from an entry syncd never syncs (a symlink or special file),
+// whose absence on the other side is expected. A syncd held entry counts
+// as unreadable: it is an operation in flight, or an original retained
+// after one failed, so verify cannot vouch for the path it belongs to.
 func unreadableIssue(reason string) bool {
-	switch {
-	case reason == "symlink not supported",
-		reason == "not a regular file",
-		strings.HasPrefix(reason, "syncd held entry"):
+	switch reason {
+	case "symlink not supported", "not a regular file":
 		return false
 	}
 	return true

@@ -166,20 +166,24 @@ modification time match, so an edit that kept both (which the fast `sync`
 cannot see) is still found. Modification times themselves are not
 compared: same content is identical. The left root's `.syncdignore` and
 the built-in ignores apply to both sides, as in a sync, and syncd's state
-directory is left out.
+directory is left out (add `--state-dir DIR`, repeatable, for a `watch`
+daemon's custom one).
 
 Unlike `sync --hash` (or its `--dry-run`), `verify` is read-only: it writes,
 moves and deletes nothing, opens no sync database (no baseline changes),
 takes no lock and never touches the trash. It can run next to a `watch`
 daemon; a file the daemon is copying at that moment may show up as a
-difference.
+difference. The result is not a point-in-time snapshot: each file is read
+once while the trees may be changing, so verify trees that are at rest.
 
 Paths are reported in five groups: **different content**, **only on left**,
 **only on right**, **unreadable** (an entry that could not be listed,
-stat'ed or hashed; a file beneath an unreadable directory is not reported
-as missing), and **skipped** (symlinks and special files, which syncd never
+stat'ed or hashed, or a `.syncd-hold-...` entry left by an operation in
+flight; a file beneath an unreadable directory is not reported as
+missing), and **skipped** (symlinks and special files, which syncd never
 syncs). The text report lists up to `--limit` paths per group (default 50,
-`0` for all); `--json` prints the whole report as one JSON document on
+`0` for all; a name holding a newline or other control character is
+shown quoted and escaped); `--json` prints the whole report as one JSON document on
 stdout (`status` is `identical`, `different` or `unreadable`), with
 progress and errors on stderr.
 
