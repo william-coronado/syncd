@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -89,6 +90,14 @@ recycle bin. Pass --state-dir if the deleting command was given one.`,
 	},
 }
 
+// trashListing is the --list --json document.
+type trashListing struct {
+	Versions []app.TrashVersion `json:"versions"`
+	// NetworkNote, set when --root is on a network filesystem, explains
+	// that deletions there were never trashed.
+	NetworkNote string `json:"network_note,omitempty"`
+}
+
 func versionWhen(v app.TrashVersion) string {
 	if v.Time == "" {
 		return v.Day
@@ -98,12 +107,16 @@ func versionWhen(v app.TrashVersion) string {
 
 func printTrashVersions(out io.Writer, versions []app.TrashVersion, root string) error {
 	if restoreJSON {
-		if versions == nil {
-			versions = []app.TrashVersion{}
+		doc := trashListing{Versions: versions}
+		if doc.Versions == nil {
+			doc.Versions = []app.TrashVersion{}
+		}
+		if root != "" {
+			doc.NetworkNote = strings.TrimPrefix(app.NetworkHint(root), "; ")
 		}
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(versions)
+		return enc.Encode(doc)
 	}
 	if len(versions) == 0 {
 		fmt.Fprintln(out, "no trashed files match")

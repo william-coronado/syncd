@@ -71,10 +71,11 @@ func TestRestoreCmd_ListAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var vs []app.TrashVersion
-	if err := json.Unmarshal([]byte(out), &vs); err != nil || len(vs) != 2 {
+	var doc trashListing
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || len(doc.Versions) != 2 || doc.NetworkNote != "" {
 		t.Fatalf("json listing %v:\n%s", err, out)
 	}
+	vs := doc.Versions
 	out, err = runRestore(t, "--state-dir", state, "--root", root, "--path", "n.txt", "--version", vs[0].ID)
 	if err != nil {
 		t.Fatal(err)
