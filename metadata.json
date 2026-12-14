@@ -1,0 +1,45 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9SX00GXEE26KJY3F07685NW",
+  "strategy": "manual-commit",
+  "branch": "wcorona/wil-9-verify-transferred-bytes-before-recording-a",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "CLAUDE.md",
+    "internal/app/hash_verify_test.go",
+    "internal/execute/conflict.go",
+    "internal/execute/worker_pool.go",
+    "internal/fs/atomic_copy.go",
+    "internal/fs/copy_verified_test.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 122191,
+    "cache_read_tokens": 2802227,
+    "output_tokens": 16821,
+    "api_call_count": 16
+  },
+  "redaction": {
+    "replacements": 20,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 7,
+      "key_context": 13,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
