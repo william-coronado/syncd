@@ -76,6 +76,11 @@ type RobustParams struct {
 	// OnDirOpFailed, likewise, is told about each directory operation
 	// that failed.
 	OnDirOpFailed func(DirOp, error)
+	// OnActionDone, if set, is told about each file action that succeeded.
+	OnActionDone func(reconcile.Action)
+	// OnScanIssues, if set, is told each side's scan issues (paths the
+	// cycle skipped; they are also logged).
+	OnScanIssues func(side string, issues []fs.ScanIssue)
 	// Reserved are root-relative paths of syncd's own state that lie inside
 	// a root (see ReservedStatePaths): excluded from every scan, on both
 	// sides, whatever .syncdignore says.
@@ -268,6 +273,7 @@ func RunRobustOnce(ctx context.Context, p RobustParams) (reconcile.Plan, int, er
 	p.Rehash.done(rehashed)
 	logScanIssues(p.Logger, "local", scans.Local.Issues)
 	logScanIssues(p.Logger, "remote", scans.Remote.Issues)
+	p.reportScanIssues(scans.Local.Issues, scans.Remote.Issues)
 
 	localFiles, remoteFiles := scans.Local.Files, scans.Remote.Files
 	skipped := mergeSkipSet(scans.Local, scans.Remote)
@@ -313,7 +319,7 @@ func RunRobustOnce(ctx context.Context, p RobustParams) (reconcile.Plan, int, er
 	p.recordDeletes(results, approved)
 	p.Rehash.addFailed(results)
 
-	upserts, deletes, failures := collectManifestUpdates(results, p.Logger, p.OnActionFailed)
+	upserts, deletes, failures := collectManifestUpdates(results, p.Logger, p.OnActionFailed, p.OnActionDone)
 
 	dirsToAdd, dirsToRemove, dirFailures := applyDirOpsObserved(p.Logger, local, remote, dirOps, dirRemoval{matcher: matcher, trash: p.Trash}, p.OnDirOpFailed)
 	failures += dirFailures
@@ -409,7 +415,7 @@ func noopManifestUpdates(plan reconcile.Plan, localFiles, remoteFiles map[string
 // appending directly. Extracted from RunRobustOnce so RunRobustScoped can
 // reuse the exact same dedup logic; behavior is unchanged from its inline
 // original.
-func collectManifestUpdates(results []execute.Result, logger *runtime.Logger, onFailed func(reconcile.Action, error)) (upserts []db.ManifestRow, deletes []string, failures int) {
+func collectManifestUpdates(results []execute.Result, logger *runtime.Logger, onFailed func(reconcile.Action, error), onDone func(reconcile.Action)) (upserts []db.ManifestRow, deletes []string, failures int) {
 	seenUpserts := make(map[string]db.ManifestRow)
 	seenDeletes := make(map[string]struct{})
 	for _, res := range results {
@@ -424,6 +430,9 @@ func collectManifestUpdates(results []execute.Result, logger *runtime.Logger, on
 				"error":  res.Error.Error(),
 			})
 			continue
+		}
+		if onDone != nil {
+			onDone(res.Action)
 		}
 		for _, update := range res.Updates {
 			if update.Delete {
@@ -539,6 +548,7 @@ func RunRobustScoped(ctx context.Context, p RobustParams, relPaths map[string]st
 	}
 	logScanIssues(p.Logger, "local", localScan.Issues)
 	logScanIssues(p.Logger, "remote", remoteScan.Issues)
+	p.reportScanIssues(localScan.Issues, remoteScan.Issues)
 	if err := fs.CheckCaseAliases(scopedManifest, localScan, remoteScan); err != nil {
 		return escalateCaseAlias(ctx, p, err)
 	}
@@ -583,7 +593,7 @@ func RunRobustScoped(ctx context.Context, p RobustParams, relPaths map[string]st
 	p.recordDeletes(results, approved)
 	p.Rehash.addFailed(results)
 	scopedActionsDone()
-	upserts, deletes, failures := collectManifestUpdates(results, p.Logger, p.OnActionFailed)
+	upserts, deletes, failures := collectManifestUpdates(results, p.Logger, p.OnActionFailed, p.OnActionDone)
 
 	var dirsToAdd, dirsToRemove []string
 	if len(subtrees) > 0 {
@@ -845,6 +855,13 @@ func mergeSkipSet(scans ...fs.ScanResult) reconcile.SkipSet {
 // same finding called out: the old code only ever logged Local.Issues, so a
 // remote-side (over SMB) read/hash failure was reported to nobody; callers
 // must invoke this for both sides.
+func (p RobustParams) reportScanIssues(local, remote []fs.ScanIssue) {
+	if p.OnScanIssues != nil {
+		p.OnScanIssues("local", local)
+		p.OnScanIssues("remote", remote)
+	}
+}
+
 func logScanIssues(logger *runtime.Logger, side string, issues []fs.ScanIssue) {
 	for _, issue := range issues {
 		logger.Info("skipping file", map[string]any{

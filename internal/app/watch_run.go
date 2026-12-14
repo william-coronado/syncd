@@ -44,6 +44,12 @@ type WatchConfig struct {
 	// FirstSync is the policy for files that differ on the pair's first
 	// cycle (see FirstSyncPolicy).
 	FirstSync FirstSyncPolicy
+
+	// HealthPath and Health are set by RunWatch for the loop: where to
+	// record the daemon's health for `syncd status`, and what RunWatch
+	// knows of it (roots, db and log paths).
+	HealthPath string
+	Health     runtime.Health
 }
 
 // WatchLoopFunc runs the actual event/poll/deep-scan loop (watch.Run) once
@@ -112,7 +118,8 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 	// daemon's --state-dir, and each state file wherever an override put it.
 	var stateFiles []string
 	stateFiles = append(stateFiles, SQLiteFiles(paths.DBPath)...)
-	stateFiles = append(stateFiles, paths.LogPath, paths.LogPath+".old", paths.LockPath, paths.ApprovePath, paths.RefusalPath)
+	stateFiles = append(stateFiles, paths.LogPath, paths.LogPath+".old", paths.LockPath, paths.ApprovePath,
+		paths.RefusalPath, paths.RefusalPath+".tmp", paths.HealthPath, runtime.HealthTempPath(paths.HealthPath))
 	reserved, err := ReservedStatePaths([]string{cfg.LocalRoot, cfg.RemoteRoot}, []string{DefaultStateDir(), paths.StateDir, paths.TrashDir}, stateFiles)
 	if err != nil {
 		return err
@@ -180,6 +187,8 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 	if err != nil {
 		return err
 	}
+	cfg.HealthPath = paths.HealthPath
+	cfg.Health = runtime.Health{LocalRoot: cfg.LocalRoot, RemoteRoot: cfg.RemoteRoot, DBPath: absOrRaw(paths.DBPath), LogPath: absOrRaw(paths.LogPath)}
 	if len(reserved) > 0 {
 		logger.Printf("syncd watch: state inside a root is excluded from sync: %s", reservedList(reserved))
 	}

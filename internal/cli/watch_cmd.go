@@ -176,6 +176,8 @@ func runWatchCmd(cmd *cobra.Command, _ []string) error {
 			RemotePoll: cfg.RemotePoll,
 			DeepScan:   cfg.DeepScan,
 			Debounce:   cfg.Debounce,
+			HealthPath: cfg.HealthPath,
+			Health:     cfg.Health,
 		})
 	})
 }

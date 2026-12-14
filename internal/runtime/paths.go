@@ -35,9 +35,27 @@ type RuntimePaths struct {
 	// RefusalPath is where the watch daemon records the cycle it most
 	// recently refused for exceeding its delete limit (see DeleteRefusal).
 	RefusalPath string
+	// HealthPath is where the watch daemon records its health for `syncd
+	// status` (see Health).
+	HealthPath string
 }
 
+// ResolvePaths resolves cfg's state locations, creating the state
+// directory.
 func ResolvePaths(cfg Config) (RuntimePaths, error) {
+	paths, err := LocatePaths(cfg)
+	if err != nil {
+		return RuntimePaths{}, err
+	}
+	if err := os.MkdirAll(paths.StateDir, stateDirMode); err != nil {
+		return RuntimePaths{}, fmt.Errorf("create state dir: %w", err)
+	}
+	return paths, nil
+}
+
+// LocatePaths is ResolvePaths without creating anything, for a reader
+// such as `syncd status`.
+func LocatePaths(cfg Config) (RuntimePaths, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return RuntimePaths{}, fmt.Errorf("resolve home directory: %w", err)
@@ -64,10 +82,6 @@ func ResolvePaths(cfg Config) (RuntimePaths, error) {
 		lockPath = filepath.Join(stateDir, name)
 	}
 
-	if err := os.MkdirAll(stateDir, stateDirMode); err != nil {
-		return RuntimePaths{}, fmt.Errorf("create state dir: %w", err)
-	}
-
 	return RuntimePaths{
 		StateDir: stateDir,
 		DBPath:   dbPath,
@@ -77,6 +91,7 @@ func ResolvePaths(cfg Config) (RuntimePaths, error) {
 		// Named after the lock, so it is per root pair exactly as the lock is.
 		ApprovePath: strings.TrimSuffix(lockPath, ".lock") + ".approve-deletes",
 		RefusalPath: strings.TrimSuffix(lockPath, ".lock") + ".refused-deletes",
+		HealthPath:  strings.TrimSuffix(lockPath, ".lock") + ".status.json",
 	}, nil
 }
 

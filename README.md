@@ -325,6 +325,45 @@ files are left alone, whatever the setting. Once the pair has history, a
 file changed on both sides is always handled as a conflict (see "Conflict
 strategy").
 
+### `syncd status` — is a watched pair in sync?
+
+```bash
+syncd status --local ~/dev --remote /Volumes/dev
+syncd status --local ~/dev --remote /Volumes/dev --json
+```
+
+Shows the health of the pair a `watch` daemon keeps in sync: whether the
+daemon is running, when both trees were last known to be in sync (the last
+whole-tree cycle with no error, no failed operation and no unreadable
+path; kept across daemon restarts), the last cycle's
+result and any failed operations, how many files are tracked, whether the
+remote and its `.synclock` canary can be read now, conflicts (none are
+ever left unresolved: watch keeps both versions; the count resolved since
+the daemon started is shown), and any delete plan it refused. Pass the
+daemon's `--state-dir`/`--db-path`/`--lock-path` if it was given them.
+
+It is read-only: it takes no lock, so it works while the daemon runs, and
+it creates nothing (not even the state directory) and changes no tree or
+history, and it reads the manifest named by its own flags, never a path
+taken from the health file. The daemon records its health in `sync-roots-<pair>.status.json`
+beside its lock at the start and end of every cycle; `status` reads that
+file, the manifest (read-only) and any refusal record.
+
+The state is the first of these that applies:
+
+| State | Meaning |
+|---|---|
+| `never_synced` | no manifest and no recorded daemon status |
+| `unknown` | a manifest but no recorded status (a daemon from before `status` existed, or other state locations), no whole-tree cycle has succeeded yet, or the refusal record is unreadable |
+| `not_running` | the daemon stopped, or its process is gone without a clean stop (a reused pid is recognised by its start time) |
+| `remote_unavailable` | the remote or its canary cannot be read now, or could not at the last cycle |
+| `refused_deletes` | cycles are refused for exceeding `--max-delete`, and no whole-tree cycle has succeeded since; see `approve-deletes` |
+| `failing` | the last cycle failed, had failed operations, or could not read some paths (details in the log) |
+| `stale` | the daemon is running but idle and silent for over 3 remote polls + 1 min |
+| `healthy` | the last cycle succeeded |
+
+Exit status: `0` healthy, `6` any other state, `1` could not run.
+
 ### `syncd service` — run `watch` in the background
 
 ```bash
@@ -584,6 +623,8 @@ from any ad-hoc run on the same roots. Names of the form
 one is refused.
 - `sync-roots-<pair>.lock` — shared by `sync` and `watch` for the same roots
 - `sync-<pair>.log` — the watch log for this root pair
+- `sync-roots-<pair>.status.json` — the watch daemon's health, for `syncd status`
+  (beside the lock, so it follows `--lock-path`)
 - `trash/` — files deleted from local disks (see "Delete safety")
 - `service.out.log`, `service.err.log` — the macOS background service's
   stdout/stderr

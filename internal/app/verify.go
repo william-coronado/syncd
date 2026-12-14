@@ -281,3 +281,8 @@ func (u verifyUnknown) covers(p string) bool {
 	}
 	return false
 }
+
+// UnreadableScanIssue reports whether a scan issue's reason hides content
+// (a stat, list or hash failure, or a held entry) rather than naming an
+// entry syncd never syncs (a symlink or special file).
+func UnreadableScanIssue(reason string) bool { return unreadableIssue(reason) }
