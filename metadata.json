@@ -1,0 +1,42 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T4QS54R7ZGXA8A17H2Z7G2",
+  "strategy": "manual-commit",
+  "branch": "wcorona/wil-19-exclude-syncd-state-from-synced-trees",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "internal/app/state_paths.go",
+    "internal/app/state_paths_test.go",
+    "internal/fs/ignore.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 17208,
+    "cache_read_tokens": 2162192,
+    "output_tokens": 10938,
+    "api_call_count": 9
+  },
+  "redaction": {
+    "replacements": 69,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 89,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
