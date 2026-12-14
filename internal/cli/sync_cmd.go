@@ -192,7 +192,7 @@ type syncRunOptions struct {
 // may legitimately run concurrently (e.g. from a cron overlap or a second
 // invocation).
 func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) error {
-	var failures int
+	var failures, unresolved int
 	for _, job := range jobs {
 		pterm.DefaultSection.Println("sync job: " + job.Name)
 
@@ -200,6 +200,9 @@ func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) erro
 		switch {
 		case errors.Is(runErr, app.ErrAborted):
 			pterm.Warning.Printf("sync job %q aborted by user\n", job.Name)
+		case errors.Is(runErr, app.ErrUnresolvedConflicts):
+			unresolved++
+			pterm.Warning.Printf("sync job %q complete, with unresolved conflicts: %v\n", job.Name, runErr)
 		case runErr != nil:
 			failures++
 			pterm.Error.Printf("sync job %q failed: %v\n", job.Name, runErr)
@@ -210,6 +213,9 @@ func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) erro
 
 	if failures > 0 {
 		return fmt.Errorf("%d of %d sync job(s) failed", failures, len(jobs))
+	}
+	if unresolved > 0 {
+		return fmt.Errorf("%w in %d of %d sync job(s); see the paths listed above", app.ErrUnresolvedConflicts, unresolved, len(jobs))
 	}
 	return nil
 }

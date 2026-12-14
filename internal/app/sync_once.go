@@ -305,9 +305,16 @@ func confirmOrDefault(confirm func(string) bool) func(string) bool {
 }
 
 // runFastOnce executes the size+mtime fast reconciler (mirror/update/two-way).
-func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
+func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err error) {
 	var scans fs.ScanPairResult
-	var err error
+	// Reported once everything else is done - after the run's other tasks
+	// and its baseline - unless the run failed or was aborted first.
+	var unresolved []string
+	defer func() {
+		if err == nil && len(unresolved) > 0 {
+			err = unresolvedConflictsError(unresolved)
+		}
+	}()
 	var local, remote *fs.Tree
 	if opts.DryRun {
 		scans, err = scanPairForOpts(ctx, opts, nil, fs.HashNever)
@@ -357,6 +364,7 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 	// that verdict: CheckCaseAliases consults a baseline only for a hashed
 	// case-only rename, and fast state carries no hashes.
 	res := reconcile.FastCompare(opts.Mode, left, right, prev, skipped)
+	unresolved = res.Unresolved
 
 	// --dry-run prints the same summary the interactive confirm would show
 	// and exits before anything is mutated - it must not require --yes (no
@@ -364,7 +372,7 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 	// or persist two-way's job state, or the next real run would compute
 	// its diff against a baseline that never actually happened.
 	if opts.DryRun {
-		fmt.Println(fastSummary(opts, res.Tasks))
+		fmt.Println(fastSummary(opts, res.Tasks, res.Unresolved...))
 		return nil
 	}
 
@@ -375,14 +383,21 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 	// Two-way state is still persisted below - a first run over two
 	// already-identical trees must still establish its baseline.
 	if len(res.Tasks) == 0 {
-		fmt.Println(fastSummary(opts, res.Tasks))
+		fmt.Println(fastSummary(opts, res.Tasks, res.Unresolved...))
 	} else {
 		if !opts.Assume {
-			if !confirmOrDefault(opts.Confirm)(fastSummary(opts, res.Tasks)) {
+			if !confirmOrDefault(opts.Confirm)(fastSummary(opts, res.Tasks, res.Unresolved...)) {
 				return ErrAborted
 			}
-		} else if err := checkFastDeleteLimit(opts.MaxDelete, res.Tasks, len(left), len(right)); err != nil {
-			return unattendedDeleteLimitError(err)
+		} else {
+			if err := checkFastDeleteLimit(opts.MaxDelete, res.Tasks, len(left), len(right)); err != nil {
+				return unattendedDeleteLimitError(err)
+			}
+			// No confirm prompt showed the summary: still list what
+			// needs the user.
+			if len(res.Unresolved) > 0 {
+				fmt.Println(unresolvedSummary(opts, res.Unresolved))
+			}
 		}
 		scan := &execute.FastScan{Left: scans.Local.Files, Right: scans.Remote.Files}
 		deferred, err = execute.RunFastTasksChecked(ctx, opts.Workers, local, remote, res.Tasks, scan, opts.Progress, opts.Trash)
@@ -544,15 +559,20 @@ const summaryPathCap = 20
 // for a destructive mirror run this prompt is the only safety gate, and the
 // user needs to see WHICH files, not just how many. Destructive types
 // (DeleteL/DeleteR) are listed first, before the copies/moves.
-func fastSummary(opts SyncOptions, tasks []reconcile.FastTask) string {
+func fastSummary(opts SyncOptions, tasks []reconcile.FastTask, unresolved ...string) string {
 	var b strings.Builder
-	if len(tasks) == 0 {
+	switch {
+	case len(tasks) == 0 && len(unresolved) == 0:
 		fmt.Fprintf(&b, "sync %q (%s): no changes", opts.Name, opts.Mode)
-	} else {
+	case len(unresolved) == 0:
 		fmt.Fprintf(&b, "sync %q (%s): %d task(s)", opts.Name, opts.Mode, len(tasks))
+	default:
+		fmt.Fprintf(&b, "sync %q (%s): %d task(s), %d unresolved conflict(s)", opts.Name, opts.Mode, len(tasks), len(unresolved))
 	}
 	leftRole, rightRole := fastRootRoles(opts.Mode)
 	appendRoots(&b, opts, leftRole, rightRole)
+	// Listed first: they need the user, and stay until resolved by hand.
+	appendUnresolvedGroup(&b, unresolved)
 	if len(tasks) == 0 {
 		return b.String()
 	}

@@ -50,6 +50,11 @@ type FastTask struct {
 type FastResult struct {
 	Tasks    []FastTask
 	NewState map[string]db.JobFileState
+	// Unresolved lists, sorted, the two-way paths changed on both sides
+	// with the same modification time and different sizes (WIL-11). They
+	// get no task and no baseline - size+mtime cannot pick a winner - and
+	// the caller must report them rather than call the run clean.
+	Unresolved []string
 }
 
 type fastSignature struct {
@@ -198,6 +203,7 @@ func comparePrecision(left, right map[string]db.JobFileState) int64 {
 // this parameter exists to close - a skipped counterpart used to look
 // "deleted" and drive a real delete on the other side).
 func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, skipped SkipSet) FastResult {
+	var unresolved []string
 	var tasks []FastTask
 	newState := make(map[string]db.JobFileState)
 	// One precision for every comparison in this run, cross-side or
@@ -406,6 +412,8 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 					// reads content, so this is the closest it can get to
 					// "actually identical" - safe to baseline.
 					newState[p] = lState
+				} else {
+					unresolved = append(unresolved, p)
 				}
 				// Equal mtime, different size: both sides genuinely changed
 				// and there is no size+mtime-only signal to break the tie -
@@ -419,7 +427,8 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 				// newState means next run's prev has no entry for it either,
 				// so this same ambiguous conflict re-surfaces (still as no
 				// task) every run until the user resolves it manually,
-				// rather than ever being silently resolved wrong.
+				// rather than ever being silently resolved wrong. It is
+				// listed in Unresolved so the run reports it (WIL-11).
 			} else if lChanged {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: p, Size: lState.Size})
 				newState[p] = lState
@@ -436,5 +445,5 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 		}
 	}
 
-	return FastResult{Tasks: tasks, NewState: newState}
+	return FastResult{Tasks: tasks, NewState: newState, Unresolved: unresolved}
 }
