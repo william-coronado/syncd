@@ -116,8 +116,10 @@ remote view via `db.RemoteStatView`.
   (mirror would wipe the destination). Once a job has a baseline (two-way
   `job_state`, or `--hash` file/dir manifest rows) **both** roots must exist
   (`app.hasPriorSyncState`): a vanished root recreated empty would read as
-  "everything deleted here" and delete the other side. There are regression
-  tests for each — keep them.
+  "everything deleted here" and delete the other side; with a baseline
+  `createRoots` creates nothing. Every `sync` also refuses a root on a mount
+  point with nothing mounted (`app.requireMounted`, the check `init` uses).
+  There are regression tests for each — keep them.
 - **Delete limit** (`reconcile.DeleteLimit`, `--max-delete`, default `50%`):
   enforced for unattended runs only — `watch` cycles and `sync --yes` — and
   always *before* anything is executed or the manifest is touched, so a

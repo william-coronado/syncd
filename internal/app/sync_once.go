@@ -40,6 +40,11 @@ type SyncOptions struct {
 	Assume   bool // --yes: skip interactive confirm
 	DryRun   bool // --dry-run: print the summary and exit without mutating anything or persisting job state. Still acquires the per-job lock (cli.runSyncJob) and opens/creates the state db (SyncOnce below) - deliberate, since this is a read of shared job state, not a mutation; see docs/follow-ups.md #3.
 	Workers  int
+	// DBPath is the state database. For --hash it must be this job's own:
+	// file_manifest and dir_manifest are not keyed by job, so the whole
+	// database is this job's baseline - another job's rows would make a
+	// first sync refuse its missing destination, and worse, be planned
+	// against. cli.runSyncJob gives each root pair its own hash-<id>.db.
 	DBPath   string
 	Confirm  func(summary string) bool // nil => auto-yes; cli passes a pterm confirm
 	Progress execute.ProgressSink      // nil => no progress bar
@@ -146,7 +151,7 @@ func prepareRoots(opts SyncOptions, hasPriorState bool) error {
 	if opts.DryRun {
 		return nil
 	}
-	return createRoots(opts)
+	return createRoots(opts, hasPriorState)
 }
 
 // validateRoots is prepareRoots' data-loss guard, and runs unconditionally
@@ -190,6 +195,12 @@ func validateRoots(opts SyncOptions, hasPriorState bool) error {
 	if overlap {
 		return fmt.Errorf("left and right sync roots must not be the same directory or nested inside one another: %s, %s", opts.Left, opts.Right)
 	}
+	if err := requireMounted(opts.Left, "left"); err != nil {
+		return err
+	}
+	if err := requireMounted(opts.Right, "right"); err != nil {
+		return err
+	}
 	if !opts.UseHash && opts.Mode == reconcile.FastTwoWay {
 		if !hasPriorState {
 			return nil
@@ -206,6 +217,26 @@ func validateRoots(opts SyncOptions, hasPriorState bool) error {
 		return requireExistingDir(opts.Right, "right")
 	}
 	return requireExistingDir(opts.Left, "source")
+}
+
+// requireMounted refuses a root under a mount point that has nothing
+// mounted on it right now (runtime.UnmountedMountPoint: an fstab entry on
+// Linux, /Volumes/<name> on macOS). Such a mount point is often still there
+// as an empty directory, which passes requireExistingDir and then scans as
+// an empty tree: as mirror's source it deletes the whole destination, and
+// with a baseline (two-way, --hash) it reads as "everything tracked was
+// deleted here". Checked for both roots in every mode, dry runs included,
+// and before requireExistingDir so a vanished /Volumes/<name> is reported
+// as unmounted rather than missing.
+func requireMounted(path, label string) error {
+	mountPoint, err := unmountedMountPoint(path)
+	if err != nil {
+		return fmt.Errorf("check %s mount: %w", label, err)
+	}
+	if mountPoint != "" {
+		return fmt.Errorf("%s %s is on %s, a mount point that is not mounted right now; mount the share and sync again", label, path, mountPoint)
+	}
+	return nil
 }
 
 // requireExistingDir errors unless path exists and is a real directory.
@@ -310,7 +341,16 @@ func pathContainsOrEquals(parent, child string) bool {
 // source (opts.Left) was already validated to exist by validateRoots and
 // must never be auto-created, per the data-loss guard. two-way creates
 // both roots (see validateRoots' doc comment for why that's safe there).
-func createRoots(opts SyncOptions) error {
+//
+// With a baseline (hasPriorState) it creates nothing: validateRoots has
+// just required both roots to exist, so a root missing now vanished in
+// between, and recreating it empty would bring back exactly the "everything
+// deleted here" plan validateRoots refused. Left missing, the scan fails on
+// it instead.
+func createRoots(opts SyncOptions, hasPriorState bool) error {
+	if hasPriorState {
+		return nil
+	}
 	if !opts.UseHash && opts.Mode == reconcile.FastTwoWay {
 		if err := os.MkdirAll(opts.Left, 0o755); err != nil {
 			return fmt.Errorf("create left root: %w", err)

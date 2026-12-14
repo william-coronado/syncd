@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -700,62 +701,93 @@ func TestSyncOnceDryRun_MirrorMissingSourceStillErrors(t *testing.T) {
 	}
 }
 
-// hashBaselineFixture runs one successful --hash sync of a single file from a
-// fresh left into right, so the job has a hash baseline (file_manifest rows),
-// then moves the whole right root aside - an unmounted share or a renamed
-// destination, not a file deleted from inside it. It returns the options to
-// rerun the same job with.
-func hashBaselineFixture(t *testing.T) (opts SyncOptions, left, right string) {
+// hashBaseline is a --hash job that has run once: left/a.txt was synced
+// into right, so the job has a baseline (file_manifest rows).
+type hashBaseline struct {
+	opts              SyncOptions
+	base, left, right string
+	files             map[string]db.ManifestRow
+	dirs              map[string]struct{}
+}
+
+func newHashBaseline(t *testing.T) hashBaseline {
 	t.Helper()
 	base := t.TempDir()
-	left = filepath.Join(base, "left")
-	right = filepath.Join(base, "right")
-	for _, d := range []string{left, right} {
+	h := hashBaseline{base: base, left: filepath.Join(base, "left"), right: filepath.Join(base, "right")}
+	for _, d := range []string{h.left, h.right} {
 		if err := os.Mkdir(d, 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(left, "a.txt"), []byte("only copy"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(h.left, "a.txt"), []byte("only copy"), 0o644); err != nil {
 		t.Fatalf("write a.txt: %v", err)
 	}
-	opts = SyncOptions{
-		Name: "h", Left: left, Right: right, UseHash: true,
+	h.opts = SyncOptions{
+		Name: "h", Left: h.left, Right: h.right, UseHash: true,
 		Assume: true, Workers: 2, DBPath: filepath.Join(t.TempDir(), "h.db"),
 		MaxDelete: mustDeleteLimit(t, "50%"),
 	}
-	if err := SyncOnce(context.Background(), opts); err != nil {
+	if err := SyncOnce(context.Background(), h.opts); err != nil {
 		t.Fatalf("initial hash sync: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(right, "a.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(h.right, "a.txt")); err != nil {
 		t.Fatalf("expected a.txt on right after initial sync: %v", err)
 	}
-	if err := os.Rename(right, filepath.Join(base, "offline")); err != nil {
-		t.Fatalf("move right root aside: %v", err)
+	h.files, h.dirs = loadBaseline(t, h.opts.DBPath)
+	if len(h.files) != 1 {
+		t.Fatalf("baseline has %d file rows, want 1", len(h.files))
 	}
-	return opts, left, right
+	return h
 }
 
-// assertHashBaselineIntact checks that a refused run left the source file,
-// the (still missing) destination root and the hash baseline untouched.
-func assertHashBaselineIntact(t *testing.T, opts SyncOptions, left, right string) {
+func loadBaseline(t *testing.T, dbPath string) (map[string]db.ManifestRow, map[string]struct{}) {
 	t.Helper()
-	if b, err := os.ReadFile(filepath.Join(left, "a.txt")); err != nil || string(b) != "only copy" {
-		t.Fatalf("left a.txt was touched: read err=%v content=%q", err, b)
-	}
-	if _, err := os.Lstat(right); !os.IsNotExist(err) {
-		t.Fatalf("missing right root must not be recreated: lstat err = %v", err)
-	}
-	sqlDB, err := db.Open(opts.DBPath)
+	sqlDB, err := db.Open(dbPath)
 	if err != nil {
 		t.Fatalf("open state db: %v", err)
 	}
 	defer sqlDB.Close()
-	n, err := db.NewManifestRepo(sqlDB).Count(context.Background())
+	files, err := db.NewManifestRepo(sqlDB).LoadAll(context.Background())
 	if err != nil {
-		t.Fatalf("count manifest: %v", err)
+		t.Fatalf("load manifest: %v", err)
 	}
-	if n != 1 {
-		t.Fatalf("hash baseline changed: %d manifest rows, want 1", n)
+	dirs, err := db.NewDirRepo(sqlDB).LoadAll(context.Background())
+	if err != nil {
+		t.Fatalf("load dir manifest: %v", err)
+	}
+	return files, dirs
+}
+
+// moveRightAside moves the whole right root away - an unmounted share or a
+// renamed destination, not a file deleted from inside it.
+func (h hashBaseline) moveRightAside(t *testing.T) {
+	t.Helper()
+	if err := os.Rename(h.right, filepath.Join(h.base, "offline")); err != nil {
+		t.Fatalf("move right root aside: %v", err)
+	}
+}
+
+// assertIntact checks that a refused run left the source file and the hash
+// baseline exactly as they were - every row, not just how many.
+func (h hashBaseline) assertIntact(t *testing.T) {
+	t.Helper()
+	if b, err := os.ReadFile(filepath.Join(h.left, "a.txt")); err != nil || string(b) != "only copy" {
+		t.Fatalf("left a.txt was touched: read err=%v content=%q", err, b)
+	}
+	files, dirs := loadBaseline(t, h.opts.DBPath)
+	if !reflect.DeepEqual(files, h.files) {
+		t.Fatalf("file baseline changed:\n got %+v\nwant %+v", files, h.files)
+	}
+	if !reflect.DeepEqual(dirs, h.dirs) {
+		t.Fatalf("dir baseline changed:\n got %v\nwant %v", dirs, h.dirs)
+	}
+}
+
+// assertRightNotRecreated checks the missing right root was left missing.
+func (h hashBaseline) assertRightNotRecreated(t *testing.T) {
+	t.Helper()
+	if _, err := os.Lstat(h.right); !os.IsNotExist(err) {
+		t.Fatalf("missing right root must not be recreated: lstat err = %v", err)
 	}
 }
 
@@ -766,30 +798,118 @@ func assertHashBaselineIntact(t *testing.T, opts SyncOptions, left, right string
 // remotely", emitting DELETE_LOCAL for the only copy in left - inside the
 // default 50% delete limit, so --yes went ahead.
 func TestSyncOnceHash_LostRightRootWithBaselineErrorsWithoutDeleting(t *testing.T) {
-	opts, left, right := hashBaselineFixture(t)
+	h := newHashBaseline(t)
+	h.moveRightAside(t)
 
-	err := SyncOnce(context.Background(), opts)
+	err := SyncOnce(context.Background(), h.opts)
 	if err == nil {
 		t.Fatal("expected SyncOnce --hash to error when right vanished after a baseline exists, got nil")
 	}
 	if !strings.Contains(err.Error(), "right directory does not exist") {
 		t.Errorf("error should name the missing right root, got: %v", err)
 	}
-	assertHashBaselineIntact(t, opts, left, right)
+	h.assertIntact(t)
+	h.assertRightNotRecreated(t)
 }
 
 // TestSyncOnceHash_LostRightRootWithBaselineDryRunErrors is the preview half
 // of WIL-5: the dry run must refuse the same way rather than treat the
 // missing root as empty and preview DELETE_LOCAL.
 func TestSyncOnceHash_LostRightRootWithBaselineDryRunErrors(t *testing.T) {
-	opts, left, right := hashBaselineFixture(t)
-	opts.DryRun = true
+	h := newHashBaseline(t)
+	h.moveRightAside(t)
+	h.opts.DryRun = true
 
-	err := SyncOnce(context.Background(), opts)
-	if err == nil {
+	if err := SyncOnce(context.Background(), h.opts); err == nil {
 		t.Fatal("expected dry-run SyncOnce --hash to error when right vanished after a baseline exists, got nil")
 	}
-	assertHashBaselineIntact(t, opts, left, right)
+	h.assertIntact(t)
+	h.assertRightNotRecreated(t)
+}
+
+// stubUnmounted makes unmountedMountPoint report mountPoint as a mount point
+// with nothing mounted on it, for every path at or under it.
+func stubUnmounted(t *testing.T, mountPoint string) {
+	t.Helper()
+	orig := unmountedMountPoint
+	t.Cleanup(func() { unmountedMountPoint = orig })
+	unmountedMountPoint = func(path string) (string, error) {
+		if pathContainsOrEquals(mountPoint, path) {
+			return mountPoint, nil
+		}
+		return "", nil
+	}
+}
+
+// TestSyncOnceHash_UnmountedRightWithBaselineErrors covers a share that is
+// unmounted but whose mount-point directory stays behind, empty (Linux
+// fstab mounts; a leftover /Volumes/<name> on macOS). It exists, so the
+// must-exist check alone passes it, and the scan would read it as "every
+// tracked file deleted remotely".
+func TestSyncOnceHash_UnmountedRightWithBaselineErrors(t *testing.T) {
+	h := newHashBaseline(t)
+	h.moveRightAside(t)
+	if err := os.Mkdir(h.right, 0o755); err != nil {
+		t.Fatalf("recreate empty mount point: %v", err)
+	}
+	stubUnmounted(t, h.right)
+
+	for _, dryRun := range []bool{true, false} {
+		opts := h.opts
+		opts.DryRun = dryRun
+		err := SyncOnce(context.Background(), opts)
+		if err == nil || !strings.Contains(err.Error(), "not mounted") {
+			t.Fatalf("dryRun=%v: SyncOnce error = %v, want a not-mounted refusal", dryRun, err)
+		}
+		h.assertIntact(t)
+	}
+}
+
+// TestSyncOnceMirror_UnmountedSourceErrorsWithoutTouchingDest is the same
+// guard on the other side, where it matters without any baseline: an empty
+// mount point as mirror's source would delete the whole destination.
+func TestSyncOnceMirror_UnmountedSourceErrorsWithoutTouchingDest(t *testing.T) {
+	left := filepath.Join(t.TempDir(), "nas")
+	if err := os.Mkdir(left, 0o755); err != nil {
+		t.Fatalf("mkdir mount point: %v", err)
+	}
+	stubUnmounted(t, left)
+	right := t.TempDir()
+	if err := os.WriteFile(filepath.Join(right, "keep.txt"), []byte("precious"), 0o644); err != nil {
+		t.Fatalf("write keep.txt: %v", err)
+	}
+
+	err := SyncOnce(context.Background(), SyncOptions{
+		Name: "t", Left: left, Right: right, Mode: reconcile.FastMirror,
+		Assume: true, Workers: 2, DBPath: filepath.Join(t.TempDir(), "m.db"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "not mounted") {
+		t.Fatalf("SyncOnce error = %v, want a not-mounted refusal", err)
+	}
+	if b, readErr := os.ReadFile(filepath.Join(right, "keep.txt")); readErr != nil || string(b) != "precious" {
+		t.Fatalf("destination file was touched: read err=%v content=%q", readErr, b)
+	}
+}
+
+// TestCreateRoots_DoesNotRecreateRootsWithBaseline covers a root that
+// vanishes after validateRoots passed it: with a baseline, createRoots must
+// not make it again (empty) - the scan then fails on the missing root
+// instead of reading it as "everything deleted".
+func TestCreateRoots_DoesNotRecreateRootsWithBaseline(t *testing.T) {
+	base := t.TempDir()
+	for _, opts := range []SyncOptions{
+		{Left: filepath.Join(base, "hl"), Right: filepath.Join(base, "hr"), UseHash: true},
+		{Left: filepath.Join(base, "tl"), Right: filepath.Join(base, "tr"), Mode: reconcile.FastTwoWay},
+	} {
+		if err := createRoots(opts, true); err != nil {
+			t.Fatalf("createRoots: %v", err)
+		}
+		for _, p := range []string{opts.Left, opts.Right} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Errorf("createRoots recreated %s despite a baseline (lstat err = %v)", p, err)
+			}
+		}
+	}
 }
 
 // TestSyncOnceHash_InitialSyncCreatesMissingDestination keeps the first sync
