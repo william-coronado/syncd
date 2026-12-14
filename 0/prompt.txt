@@ -1,0 +1,7 @@
+Background (from the session that started this one):
+The user tracks syncd bugs in a new Asana project whose description asks each issue report to include the syncd version. A search of `cmd` and `internal/cli` found no version command or flag, so reporters currently have no way to get it from the binary.
+
+Task:
+Let users report which build of `syncd` they run. Add `syncd version` (and `syncd --version`) in `internal/cli` (cobra root in the `root` command file), printing the version or VCS revision (for example from `runtime/debug.ReadBuildInfo`, with an `-ldflags` override if useful), dirty flag, Go version and OS/arch. First confirm no version output already exists. Check that `deploy/deploy.sh` builds carry the information. Work test-first, document it in `README.md`, and keep `go build ./... && go vet ./... && go test ./...` green. Follow `CLAUDE.md`, including its Git section. Done = a binary built by `go build` or the deploy script identifies its commit.
+
+Shared notes folder for this group of sessions (outside the repo; read siblings' notes there, leave hand-over notes or large findings there instead of pasting them into messages): /Users/william/Library/Application Support/Claude/side-session-notes/local_11ddadcc-68ee-4b69-99b8-434835c0a1e2
