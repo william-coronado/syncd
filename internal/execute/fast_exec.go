@@ -78,6 +78,15 @@ type FastScan struct {
 // by path, for the caller to leave out of any baseline it records. Other
 // tasks still run.
 func RunFastTasksChecked(ctx context.Context, workers int, left, right *fs.Tree, tasks []reconcile.FastTask, scan *FastScan, progress ProgressSink, trash *fs.Trash) (deferred []reconcile.FastTask, err error) {
+	return RunFastTasksObserved(ctx, workers, left, right, tasks, scan, progress, trash, nil)
+}
+
+// RunFastTasksObserved is RunFastTasksChecked, also telling onFailure (if
+// set) about every task that failed, not just the first: the returned
+// error is still only the first. onFailure may be called concurrently from
+// the workers. A task not started because ctx was cancelled is reported
+// with ctx's error.
+func RunFastTasksObserved(ctx context.Context, workers int, left, right *fs.Tree, tasks []reconcile.FastTask, scan *FastScan, progress ProgressSink, trash *fs.Trash, onFailure func(reconcile.FastTask, error)) (deferred []reconcile.FastTask, err error) {
 	if workers < 1 {
 		workers = 1
 	}
@@ -97,10 +106,16 @@ func RunFastTasksChecked(ctx context.Context, workers int, left, right *fs.Tree,
 			defer wg.Done()
 			for task := range jobs {
 				if err := ctx.Err(); err != nil {
+					if onFailure != nil {
+						onFailure(task, err)
+					}
 					errs <- err
 					continue
 				}
 				err := applyFastTaskChecked(left, right, task, trash, scan)
+				if err != nil && !isDeferral(err) && onFailure != nil {
+					onFailure(task, err)
+				}
 				bytes := task.Size
 				if isDeferral(err) {
 					deferredMu.Lock()
@@ -120,11 +135,21 @@ func RunFastTasksChecked(ctx context.Context, workers int, left, right *fs.Tree,
 	// return here (on cancellation) still always closes jobs, and workers
 	// finishing still always closes errs - neither side can leave the other
 	// blocked forever.
+	// Tasks the feeder never handed out (cancelled first) are reported to
+	// onFailure here, as the workers report the ones they skip; the
+	// returned error is ctx's either way.
+	feederDone := make(chan struct{})
 	go func() {
+		defer close(feederDone)
 		defer close(jobs)
-		for _, task := range tasks {
+		for i, task := range tasks {
 			select {
 			case <-ctx.Done():
+				if onFailure != nil {
+					for _, t := range tasks[i:] {
+						onFailure(t, ctx.Err())
+					}
+				}
 				return
 			case jobs <- task:
 			}
@@ -142,6 +167,7 @@ func RunFastTasksChecked(ctx context.Context, workers int, left, right *fs.Tree,
 			firstErr = err
 		}
 	}
+	<-feederDone
 
 	if progress != nil {
 		progress.Done()

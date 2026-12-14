@@ -99,9 +99,78 @@ Flags:
   scripted runs)
 - `--dry-run` — print the summary and exit without changing anything
 
+- `--json` — print one JSON document describing every job on stdout; see
+  "Machine-readable output" below
+- `--max-delete`, `--no-trash`, `--trash-days` — see "Delete safety" below
+
 Exit status: 0 on success, 1 on failure, 3 when a `two-way` run completed
 but left unresolved conflicts (see "Conflict strategy").
-- `--max-delete`, `--no-trash`, `--trash-days` — see "Delete safety" below
+
+#### Machine-readable output (`--json`)
+
+`syncd sync --json` writes exactly one JSON document to stdout once every
+job has finished, failed jobs included. Everything meant for people goes to
+stderr instead: the summaries, the confirmation prompt, warnings and
+errors. No progress bar is drawn and no colors are used. The exit status is
+the same as without `--json`. Without `--json` the output is unchanged.
+
+The confirmation still applies. Without `--yes` (and without `--dry-run`)
+each job's summary and the question go to stderr, and the answer is read
+as a line from stdin: `y` or `yes` proceeds, and anything else, or end of
+input, declines that job. `--max-delete` still refuses an unattended run.
+
+```json
+{
+  "version": 1,
+  "dry_run": false,
+  "jobs": [
+    {
+      "name": "photos",
+      "left": "/Users/me/Pictures",
+      "right": "/Volumes/nas/Pictures",
+      "mode": "mirror",
+      "engine": "fast",
+      "status": "completed",
+      "dry_run": false,
+      "executed": true,
+      "counts": {"copy_left_to_right": 2, "delete_right": 1},
+      "actions": [
+        {"action": "copy_left_to_right", "type": "CopyL2R", "path": "2026/a.jpg"},
+        {"action": "move_right", "type": "MoveR", "path": "b.jpg", "from": "old/b.jpg"}
+      ],
+      "conflicts": [],
+      "unresolved": [],
+      "failures": [],
+      "deferred": [],
+      "failed_operations": 0
+    }
+  ],
+  "summary": {"completed": 1}
+}
+```
+
+- `status` is one of `dry_run`, `no_changes`, `completed`, `unresolved`
+  (completed, with `unresolved` conflicts; exit 3), `declined` (answered no
+  at the prompt), `refused` (over `--max-delete`; `delete_refusal` gives
+  `side`, `deletes`, `total` and `limit`; nothing changed) and `failed`
+  (`error` says why). `summary` counts jobs per status.
+- `actions` is the whole plan, never truncated (the text summary lists 20
+  paths per group). Each entry has an engine-neutral `action`:
+  `copy_left_to_right`, `copy_right_to_left`, `delete_left`,
+  `delete_right`, `move_left`, `move_right` (with `from`),
+  `conflict_left_wins` and `conflict_right_wins` (fast two-way: the loser
+  is kept as a conflict copy), `conflict_keep_both` (`--hash`), and
+  `mkdir_left`, `mkdir_right`, `rmdir_left`, `rmdir_right` (`--hash`,
+  empty directories). It also carries the engine's own `type`.
+- `executed` reports that execution of a non-empty plan began (false for
+  a preview, an empty plan, or a run declined, refused or cancelled
+  first). `failures` lists the actions that failed, each with its
+  `error`, including any a cancellation stopped before they ran. `deferred` lists actions
+  skipped because their destination changed after the scan.
+  Failed directory operations (`mkdir_*`, `rmdir_*`) are listed there too.
+- Paths are root-relative, `/`-separated and sorted. Every list is present
+  (`[]` when empty). `version` changes only if a field is removed or
+  changes meaning.
 
 #### Batch config file (`~/.syncd.yaml`)
 

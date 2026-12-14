@@ -79,7 +79,7 @@ func TestRunSyncJob_HeldLockReturnsClearErrorNamingTheJob(t *testing.T) {
 		t.Fatalf("defaultJobsDBPath: %v", err)
 	}
 
-	err = runSyncJob(context.Background(), job, syncRunOptions{Assume: true, JobsDBPath: jobsDBPath})
+	err = runSyncJob(context.Background(), job, syncRunOptions{Assume: true, JobsDBPath: jobsDBPath}, nil)
 	if err == nil {
 		t.Fatal("expected an error when the job's lock is already held")
 	}
@@ -559,7 +559,7 @@ func TestRunSyncJob_LockIsSharedAcrossDifferentlyNamedJobsOnTheSameRoots(t *test
 	}
 
 	job := SyncJob{Name: "a-different-name", Left: left, Right: right, Mode: string(reconcile.FastMirror)}
-	err = runSyncJob(context.Background(), job, syncRunOptions{Assume: true, JobsDBPath: jobsDBPath})
+	err = runSyncJob(context.Background(), job, syncRunOptions{Assume: true, JobsDBPath: jobsDBPath}, nil)
 	if err == nil {
 		t.Fatal("expected an error: a differently-named job on the same roots should be blocked by the held lock")
 	}
