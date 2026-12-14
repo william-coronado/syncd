@@ -334,3 +334,10 @@ func pruneEntry(parent *os.File, name string) error {
 	}
 	return unix.Unlinkat(fd(parent), name, unix.AT_REMOVEDIR)
 }
+
+// OnNetworkFilesystem reports whether path lies on a network filesystem,
+// where Trash removes files outright instead of keeping a local copy.
+func OnNetworkFilesystem(path string) bool { return isNetworkFS(path) }
+
+// TrashDayLayout is the time layout of the trash's per-day directories.
+const TrashDayLayout = trashDayLayout

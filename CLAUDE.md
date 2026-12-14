@@ -28,6 +28,10 @@ One cross-platform Go binary that merges two directory-sync tools:
   cycle (`watch.healthRecorder`); exits 0 healthy, 6 otherwise.
 - **`syncd approve-deletes`** — let a watch daemon run one cycle it refused
   for exceeding `--max-delete`.
+- **`syncd restore`** — list (`app.ListTrash`) and copy back
+  (`app.Restore`) trashed versions; the trash keeps its copy, and an
+  existing destination is replaced only with `--force`, after
+  `Trash.PreserveFrom` keeps it (`fs.CopyChecked`).
 - **`syncd version`** (and `--version`) — the VCS revision, dirty flag, Go
   version and platform from `debug.ReadBuildInfo`; release builds may override
   the name with `-ldflags "-X syncd/internal/cli.version=..."`.
