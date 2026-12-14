@@ -1,0 +1,45 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T0QVE4C7PQW1W1WMRJG0C3",
+  "strategy": "manual-commit",
+  "branch": "claude/musing-davinci-ff0ac0",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "CLAUDE.md",
+    "README.md",
+    "deploy/deploy.sh",
+    "docs/follow-ups.md",
+    "internal/cli/version_cmd.go",
+    "internal/cli/version_cmd_test.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 31825,
+    "cache_read_tokens": 3291107,
+    "output_tokens": 17602,
+    "api_call_count": 18
+  },
+  "redaction": {
+    "replacements": 78,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 49,
+      "key_context": 31,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
