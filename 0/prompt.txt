@@ -1,0 +1,13 @@
+[@Asana](plugin://asana@openai-curated-remote) Create a project to track enhancement requests and issues for this project
+
+---
+
+I created a Linear project for this project: [https://linear.app/william-overdrive/project/syncd-b9100999a1c3/](https://linear.app/william-overdrive/project/syncd-b9100999a1c3/)
+
+---
+
+is Linear better for tracking issues and Asana for enhancements tracking?
+
+---
+
+Consolidate then

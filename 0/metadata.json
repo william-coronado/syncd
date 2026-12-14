@@ -1,0 +1,47 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9SSMN76P2X9WVR12HP7J9EX",
+  "session_id": "01a27381-680f-7db1-8a0b-6f73368f31db",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-14T08:10:24.251493Z",
+  "branch": "docs/asana-issue-tracking",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "CLAUDE.md"
+  ],
+  "agent": "Codex",
+  "model": "gpt-6.3-astra",
+  "turn_id": "81e32c5e2e01",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 46071,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 1179904,
+    "output_tokens": 4090,
+    "api_call_count": 32
+  },
+  "session_token_usage": {
+    "input_tokens": 46071,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 1179904,
+    "output_tokens": 4090,
+    "api_call_count": 32
+  },
+  "redaction": {
+    "replacements": 658,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 659,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 3
+  }
+}
