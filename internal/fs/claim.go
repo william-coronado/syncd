@@ -44,7 +44,7 @@ func claimEntry(parent *os.File, leaf string) (claimed *Tree, held, stored strin
 	finish = func(cause error) error {
 		if cause != nil {
 			if err := publishExclusive(parent, hold, parent, leaf); err != nil {
-				return fmt.Errorf("%w; original retained at %s (restore failed: %v)", cause, filepath.Join(parent.Name(), hold), err)
+				return fmt.Errorf("%w; %w at %s (restore failed: %v)", cause, ErrOriginalRetained, filepath.Join(parent.Name(), hold), err)
 			}
 		}
 		return cause

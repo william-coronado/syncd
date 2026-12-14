@@ -365,6 +365,8 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 		return nil
 	}
 
+	var deferred []reconcile.FastTask
+
 	// Nothing to do: report it, but don't ask "continue with the file
 	// transfers?" about zero transfers, or start an empty progress bar.
 	// Two-way state is still persisted below - a first run over two
@@ -379,17 +381,61 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 		} else if err := checkFastDeleteLimit(opts.MaxDelete, res.Tasks, len(left), len(right)); err != nil {
 			return unattendedDeleteLimitError(err)
 		}
-		if err := execute.RunFastTasksInTrees(ctx, opts.Workers, local, remote, res.Tasks, opts.Progress, opts.Trash); err != nil {
+		scan := &execute.FastScan{Left: scans.Local.Files, Right: scans.Remote.Files}
+		deferred, err = execute.RunFastTasksChecked(ctx, opts.Workers, local, remote, res.Tasks, scan, opts.Progress, opts.Trash)
+		if err != nil {
 			return fmt.Errorf("run fast tasks: %w", err)
 		}
 	}
 
 	if opts.Mode == reconcile.FastTwoWay {
+		keepPreviousBaseline(res.NewState, prev, deferred)
 		if err := repo.Replace(ctx, stateKey(opts), res.NewState); err != nil {
 			return fmt.Errorf("persist job state: %w", err)
 		}
 	}
+	if len(deferred) > 0 {
+		return deferredTasksError(deferred)
+	}
 	return nil
+}
+
+// keepPreviousBaseline puts back, for every path a deferred task touched,
+// the baseline the run started from (or none, if it had none): the task
+// did not happen, so recording its planned outcome would make the next run
+// read the untouched side as already in sync and the changed side as the
+// only edit - overwriting what the deferral protected. With the old
+// baseline, the next run sees what really changed (e.g. both sides: a
+// conflict, keeping both).
+func keepPreviousBaseline(newState, prev map[string]db.JobFileState, deferred []reconcile.FastTask) {
+	for _, task := range deferred {
+		for _, p := range []string{task.RelPath, task.OldRelPath} {
+			if p == "" {
+				continue
+			}
+			if old, ok := prev[p]; ok {
+				newState[p] = old
+			} else {
+				delete(newState, p)
+			}
+		}
+	}
+}
+
+// deferredTasksError reports tasks skipped because their destination
+// changed after the scan (WIL-6). The run's other tasks completed; running
+// sync again plans against what is there now.
+func deferredTasksError(deferred []reconcile.FastTask) error {
+	const show = 10
+	paths := make([]string, 0, show)
+	for i, task := range deferred {
+		if i == show {
+			paths = append(paths, fmt.Sprintf("and %d more", len(deferred)-show))
+			break
+		}
+		paths = append(paths, task.RelPath)
+	}
+	return fmt.Errorf("%d action(s) deferred because the destination changed after the scan (%s); run sync again to pick up those changes", len(deferred), strings.Join(paths, ", "))
 }
 
 // unattendedDeleteLimitError adds what to do about a --yes run refused by

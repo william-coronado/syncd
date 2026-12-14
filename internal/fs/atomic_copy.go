@@ -52,7 +52,7 @@ func CopyChecked(source *Tree, srcRel string, dest *Tree, dstRel string, present
 func copyBetween(source *Tree, srcRel string, dest *Tree, dstRel string, check EntryCheck, absent bool, preserve func(*Tree, string) error) error {
 	src, err := source.openRegular(srcRel)
 	if err != nil {
-		return fmt.Errorf("open source: %w", err)
+		return fmt.Errorf("%w: %w", ErrSourceUnavailable, err)
 	}
 	defer src.Close()
 	srcInfo, err := src.Stat()
@@ -124,7 +124,7 @@ func copyBetween(source *Tree, srcRel string, dest *Tree, dstRel string, check E
 		checkErr = claimed.Remove(held, false)
 	}
 	if checkErr != nil {
-		return fmt.Errorf("replacement published, original retained at %s: %w", filepath.Join(parent.Name(), held), checkErr)
+		return fmt.Errorf("replacement published, %w at %s: %w", ErrOriginalRetained, filepath.Join(parent.Name(), held), checkErr)
 	}
 	return finish(nil)
 }

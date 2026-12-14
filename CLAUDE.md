@@ -90,7 +90,10 @@ at 10× the debounce window so sustained activity still flushes.
 upload/download/delete re-stats its destination and defers
 (`ErrDestinationChanged`, no manifest update) unless it is exactly what the
 scan saw. Keep this — it is what stops a slow SMB cycle from clobbering an
-edit made mid-cycle.
+edit made mid-cycle. The fast executor does the same when given the scan
+(`execute.RunFastTasksChecked` with a `FastScan`, which `sync` always
+passes): a deferred task is reported as an error after the others finish,
+and two-way keeps the previous baseline for its paths.
 
 **Manifest remote stat**: `file_manifest.remote_size/remote_mtime` (NULL =
 same as local) key the remote side's `HashIfChanged` cache; scanners get the
