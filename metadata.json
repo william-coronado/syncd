@@ -1,0 +1,44 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9SZMW77H4GHYS789K51X6E6",
+  "strategy": "manual-commit",
+  "branch": "wcorona/wil-12-keep-ad-hoc-sync-history-across-root-spellings",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "README.md",
+    "internal/cli/adhoc_identity_test.go",
+    "internal/cli/adhoc_state.go",
+    "internal/db/jobstate_keys.go",
+    "internal/db/jobstate_keys_test.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 43742,
+    "cache_read_tokens": 6215497,
+    "output_tokens": 31787,
+    "api_call_count": 20
+  },
+  "redaction": {
+    "replacements": 66,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 45,
+      "key_context": 23,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
