@@ -1,0 +1,119 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T0D5FNRS2KK99SF4MT6JPP",
+  "session_id": "0c8a9a09-699f-4dfe-9ccc-787a4b68b067",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-14T10:08:41.084293Z",
+  "branch": "wcorona/wil-14-withhold-first-full-cycle-message-on-failures",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "CLAUDE.md",
+    "README.md",
+    "deploy/systemd/syncd-verify.service",
+    "docs/follow-ups.md",
+    "internal/app/delete_safety_test.go",
+    "internal/app/fast_destination_test.go",
+    "internal/app/fast_precision_test.go",
+    "internal/app/fast_unresolved_test.go",
+    "internal/app/hash_mode_test.go",
+    "internal/app/hash_verify_test.go",
+    "internal/app/rehash.go",
+    "internal/app/roots_overlap.go",
+    "internal/app/roots_overlap_test.go",
+    "internal/app/sync_loop.go",
+    "internal/app/sync_once.go",
+    "internal/app/sync_once_test.go",
+    "internal/app/unresolved.go",
+    "internal/app/watch_run.go",
+    "internal/cli/adhoc_identity_test.go",
+    "internal/cli/adhoc_state.go",
+    "internal/cli/config.go",
+    "internal/cli/hash_mode_test.go",
+    "internal/cli/root.go",
+    "internal/cli/sync_cmd.go",
+    "internal/cli/sync_cmd_test.go",
+    "internal/cli/unresolved_test.go",
+    "internal/db/jobstate_keys.go",
+    "internal/db/jobstate_keys_test.go",
+    "internal/db/jobstate_repo.go",
+    "internal/db/jobstate_repo_test.go",
+    "internal/db/sqlite.go",
+    "internal/db/sqlite_test.go",
+    "internal/execute/conflict.go",
+    "internal/execute/fast_checked_test.go",
+    "internal/execute/fast_exec.go",
+    "internal/execute/worker_pool.go",
+    "internal/fs/atomic_copy.go",
+    "internal/fs/claim.go",
+    "internal/fs/copy_verified_test.go",
+    "internal/fs/errors.go",
+    "internal/fs/trash.go",
+    "internal/reconcile/fast.go",
+    "internal/reconcile/fast_precision_test.go",
+    "internal/reconcile/fast_unresolved_test.go",
+    "internal/watch/first_sync_test.go",
+    "internal/watch/loop.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "890317dc21ae",
+  "checkpoint_transcript_start": 5199,
+  "transcript_lines_at_start": 5199,
+  "compact_transcript_start": 433,
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 20028,
+    "cache_read_tokens": 2174447,
+    "output_tokens": 7980,
+    "api_call_count": 14
+  },
+  "session_token_usage": {
+    "input_tokens": 716,
+    "cache_creation_tokens": 1113037,
+    "cache_read_tokens": 84916069,
+    "output_tokens": 380467,
+    "api_call_count": 353
+  },
+  "redaction": {
+    "replacements": 76,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 48,
+      "key_context": 30,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-goal-2026-12-14T08:56:56.007762Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "goal"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "40afce920f8b",
+      "timestamp": "2026-12-14T08:56:56.007762Z",
+      "native": {
+        "command": "/goal"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/goal",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 29
+  }
+}
