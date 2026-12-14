@@ -1,0 +1,77 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T4KT048FPAVA0CAD5X5DKD",
+  "session_id": "e13f2825-efb1-492b-9e5a-de584faa9823",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-14T11:22:12.718823Z",
+  "branch": "wcorona/wil-17-read-only-verify-command",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "CLAUDE.md",
+    "README.md",
+    "internal/app/verify.go",
+    "internal/app/verify_test.go",
+    "internal/cli/root.go",
+    "internal/cli/verify_cmd.go",
+    "internal/cli/verify_cmd_test.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "3f208fa6f2e6",
+  "checkpoint_transcript_start": 722,
+  "transcript_lines_at_start": 722,
+  "compact_transcript_start": 68,
+  "token_usage": {
+    "input_tokens": 32,
+    "cache_creation_tokens": 35001,
+    "cache_read_tokens": 3404778,
+    "output_tokens": 20901,
+    "api_call_count": 16
+  },
+  "session_token_usage": {
+    "input_tokens": 148,
+    "cache_creation_tokens": 211453,
+    "cache_read_tokens": 11669166,
+    "output_tokens": 64582,
+    "api_call_count": 74
+  },
+  "redaction": {
+    "replacements": 61,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 81,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-goal-2026-12-14T11:06:30.930653Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "goal"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "3f208fa6f2e6",
+      "timestamp": "2026-12-14T11:06:30.930653Z",
+      "native": {
+        "command": "/goal"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/goal",
+        "default_collapsed": true
+      }
+    }
+  ]
+}
