@@ -1,0 +1,17 @@
+<task-notification>
+<task-id>bktg2cmws</task-id>
+<tool-use-id>toolu_014jMh5X7r2cwxHfBMuC9bYV</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-william-dev-tools-syncd/e13f2825-efb1-492b-9e5a-de584faa9823/tasks/bktg2cmws.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for CI on PR 27" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bb1s0qa6i</task-id>
+<tool-use-id>toolu_01TCcboHByjL5tXiH9yAKgL4</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-william-dev-tools-syncd/e13f2825-efb1-492b-9e5a-de584faa9823/tasks/bb1s0qa6i.output</output-file>
+<status>failed</status>
+<summary>Background command "Wait for review on PR 32" failed with exit code 8</summary>
+</task-notification>
