@@ -10,6 +10,7 @@ import (
 
 	"syncd/internal/db"
 	"syncd/internal/fs"
+	"syncd/internal/reconcile"
 )
 
 // WIL-9: a --hash copy streamed whatever the source held when the copy ran,
@@ -211,5 +212,64 @@ func TestSyncOnceHash_ConflictWithRemoteEditedBeforeCopyIsNotRecorded(t *testing
 	matches, _ := filepath.Glob(filepath.Join(p.left, "doc_conflict_*"))
 	if len(matches) != 1 || readText(t, matches[0]) != "left revision" {
 		t.Fatalf("rescan run should keep the local revision as a conflict copy, found %v", matches)
+	}
+}
+
+// Review of #19: a deep (HashAlways) cycle can plan an upload for a
+// content-only edit that kept the manifest's size and mtime. If the source
+// changes again the same way before the copy, the verified copy fails - and
+// the next HashIfChanged cycle used to reuse the manifest's old hash for
+// that unchanged size+mtime, read the file as unchanged, and leave the edit
+// unsynced until the next deep scan. The failed path must be rehashed.
+func TestRunRobust_FailedVerifiedCopyIsRehashedNextCycle(t *testing.T) {
+	for _, scoped := range []bool{false, true} {
+		name := "full cycle"
+		if scoped {
+			name = "scoped cycle"
+		}
+		t.Run(name, func(t *testing.T) {
+			local, remote := t.TempDir(), t.TempDir()
+			doc := filepath.Join(local, "doc")
+			mtime := time.Now().Add(-time.Hour).Truncate(time.Second)
+			sameStat := func(content string) {
+				writeText(t, doc, content)
+				if err := os.Chtimes(doc, mtime, mtime); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sameStat("AAAA")
+			p := newTestRobustParams(t, local, remote)
+			p.Rehash = NewRehashSet()
+			if _, failures, err := RunRobustOnce(context.Background(), p); err != nil || failures != 0 {
+				t.Fatalf("baseline cycle: failures=%d err=%v", failures, err)
+			}
+
+			sameStat("BBBB") // content-only edit: only a deep scan sees it
+			deep := p
+			deep.Policy = fs.HashAlways
+			deep.ConfirmPlan = func([]reconcile.Action, []DirOp) bool {
+				sameStat("CCCC") // changed again before the copy runs
+				return true
+			}
+			if _, failures, err := RunRobustOnce(context.Background(), deep); err != nil || failures != 1 {
+				t.Fatalf("deep cycle: failures=%d err=%v, want the upload to fail verification", failures, err)
+			}
+			if got := readText(t, filepath.Join(remote, "doc")); got != "AAAA" {
+				t.Fatalf("unverified upload published: remote/doc = %q", got)
+			}
+
+			var err error
+			if scoped {
+				_, _, err = RunRobustScoped(context.Background(), p, map[string]struct{}{"doc": {}})
+			} else {
+				_, _, err = RunRobustOnce(context.Background(), p)
+			}
+			if err != nil {
+				t.Fatalf("next cycle: %v", err)
+			}
+			if got := readText(t, filepath.Join(remote, "doc")); got != "CCCC" {
+				t.Fatalf("next HashIfChanged cycle reused the stale hash: remote/doc = %q, want CCCC", got)
+			}
+		})
 	}
 }
