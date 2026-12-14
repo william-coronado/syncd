@@ -513,7 +513,9 @@ only check just before publishing. A version whose name only looks like a
 same-day repeat (`build.123456`) can also be restored by that name.
 `--path` is relative to `--root`. A path deleted on a network share was never trashed, and
 `restore` says so when the root is on one. Pass `--state-dir` if the
-deleting command used one; `--json` prints the listing or result as JSON.
+deleting command used one; `--json` prints the result, or the listing as
+`{"versions": [...]}` (with a `network_note` for a root on a network
+filesystem), as JSON.
 
 **`--max-delete`.** An unattended run that plans to delete more files from
 one side than the limit allows stops before changing anything. The value is
