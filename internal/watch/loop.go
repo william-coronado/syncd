@@ -31,8 +31,8 @@ const (
 	defaultDeepScan   = time.Hour
 )
 
-// FirstFullCycleMessage is logged once per Run, after its first successful
-// whole-tree cycle. ~/deploy-syncd.sh waits for this exact text after
+// FirstFullCycleMessage is logged once per Run, after its first
+// whole-tree cycle that returned no error and had no failed operation. ~/deploy-syncd.sh waits for this exact text after
 // restarting a daemon; keep it stable.
 const FirstFullCycleMessage = "watch: first full cycle complete"
 
@@ -148,15 +148,30 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 	}
 
 	// fullCycle is guardedCycle for a whole-tree cycle (poll, deep scan,
-	// rescan). The first one to succeed logs FirstFullCycleMessage once, so
-	// whoever (re)started the daemon can tell it is working end to end: a
-	// scoped fsnotify batch touches too little to show that.
+	// rescan). The first one to succeed - no error AND no failed operation
+	// (WIL-14) - logs FirstFullCycleMessage once, so whoever (re)started
+	// the daemon can tell it is working end to end: a scoped fsnotify batch
+	// touches too little to show that, and a cycle whose uploads or
+	// directory creations failed has not shown it either.
 	firstFullDone := false
-	fullCycle := func(fn func() error) {
-		if guardedCycle(fn) && !firstFullDone {
-			firstFullDone = true
-			p.Logger.Printf("%s", FirstFullCycleMessage)
+	fullCycle := func(policy fs.HashPolicy) {
+		failures := 0
+		ok := guardedCycle(func() error {
+			cycleParams := p
+			cycleParams.Policy = policy
+			var err error
+			_, failures, err = app.RunRobustOnce(ctx, cycleParams)
+			return err
+		})
+		if !ok || firstFullDone {
+			return
 		}
+		if failures > 0 {
+			p.Logger.Error("watch: whole-tree cycle had failed operations; startup is confirmed only after one without failures", map[string]any{"failures": failures})
+			return
+		}
+		firstFullDone = true
+		p.Logger.Printf("%s", FirstFullCycleMessage)
 	}
 
 	// Scans reload .syncdignore every cycle, but the watcher's matcher
@@ -195,12 +210,7 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 		lastIgnore = sig
 		p.Logger.Printf("watch: .syncdignore changed; watcher rebuilt with the new rules")
 		if rescan {
-			fullCycle(func() error {
-				rescanParams := p
-				rescanParams.Policy = fs.HashIfChanged
-				_, _, err := app.RunRobustOnce(ctx, rescanParams)
-				return err
-			})
+			fullCycle(fs.HashIfChanged)
 		}
 	}
 
@@ -239,30 +249,15 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 			// arrive as a batch. Reconcile the whole tree now rather than
 			// leaving them until the next remote poll / deep scan.
 			p.Logger.Error("watch: filesystem event queue overflowed; running a full rescan", map[string]any{"error": werr.Error()})
-			fullCycle(func() error {
-				rescanParams := p
-				rescanParams.Policy = fs.HashIfChanged
-				_, _, err := app.RunRobustOnce(ctx, rescanParams)
-				return err
-			})
+			fullCycle(fs.HashIfChanged)
 			drainQueuedErrors(watchErrs, p.Logger)
 
 		case <-pollTicker.C:
 			reloadIgnore(false) // this poll is itself the full rescan
-			fullCycle(func() error {
-				pollParams := p
-				pollParams.Policy = fs.HashIfChanged
-				_, _, err := app.RunRobustOnce(ctx, pollParams)
-				return err
-			})
+			fullCycle(fs.HashIfChanged)
 
 		case <-deepTicker.C:
-			fullCycle(func() error {
-				deepParams := p
-				deepParams.Policy = fs.HashAlways
-				_, _, err := app.RunRobustOnce(ctx, deepParams)
-				return err
-			})
+			fullCycle(fs.HashAlways)
 		}
 	}
 }
