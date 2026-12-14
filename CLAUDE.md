@@ -79,8 +79,13 @@ state store.
 all cycles (no overlap). Local fsnotify batches → **scoped** `RunRobustScoped`
 (stat/hash only the changed paths — no full-tree walk, the SMB speedup; a
 path that is a directory on either side is expanded to just that subtree, so
-directory renames and recursive deletes propagate in one cycle). Editing
-`.syncdignore` rebuilds the watcher with the new rules and rescans.
+directory renames and recursive deletes propagate in one cycle) — **except
+at startup**: while the pair has no baseline (empty manifest at startup, and
+no whole-tree cycle has succeeded yet), a local batch runs a full
+`RunRobustOnce` instead, giving up the scoped speedup until then, because a
+scoped cycle would record a partial baseline and make every later cycle
+skip `--first-sync` for the rest of the tree. Editing `.syncdignore`
+rebuilds the watcher with the new rules and rescans.
 `--remote-poll` and `--deep-scan` tickers → full `RunRobustOnce`. Each cycle
 re-checks the canary and skips (does not exit) if the mount vanished. Clean
 shutdown on ctx cancel / SIGINT / SIGTERM. Batches are debounced but capped
