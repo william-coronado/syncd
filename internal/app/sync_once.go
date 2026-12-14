@@ -477,7 +477,11 @@ func scanRootOrEmpty(ctx context.Context, root string, manifest map[string]db.Ma
 func toJobFileStates(files map[string]fs.FileEntry) map[string]db.JobFileState {
 	out := make(map[string]db.JobFileState, len(files))
 	for path, f := range files {
-		out[path] = db.JobFileState{Path: path, Size: f.Size, Mtime: f.Mtime}
+		st := db.JobFileState{Path: path, Size: f.Size, Mtime: f.Mtime}
+		if !f.ModTime.IsZero() {
+			st.MtimeNs = f.ModTime.UnixNano()
+		}
+		out[path] = st
 	}
 	return out
 }

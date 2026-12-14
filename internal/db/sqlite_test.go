@@ -77,6 +77,7 @@ func TestOpen_DegradesWhenWALUnavailable(t *testing.T) {
 			path  TEXT NOT NULL,
 			size  INTEGER NOT NULL,
 			mtime INTEGER NOT NULL,
+			mtime_ns INTEGER,
 			PRIMARY KEY (job, path)
 		);
 	`); err != nil {

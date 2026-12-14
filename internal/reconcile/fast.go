@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"cmp"
 	"sort"
 
 	"syncd/internal/db"
@@ -56,14 +57,63 @@ type fastSignature struct {
 	Mtime int64
 }
 
+// fastGetSig keys move detection: size plus whole seconds, as it always
+// has. A coarser key only makes signature collisions (which fall back to
+// copy+delete) likelier, never a wrong move.
 func fastGetSig(s db.JobFileState) fastSignature {
 	return fastSignature{Size: s.Size, Mtime: s.Mtime}
+}
+
+// sameFastState reports whether a and b have the same size and the same
+// modification time at the precision both carry (compareMtime).
+func sameFastState(a, b db.JobFileState) bool {
+	return a.Size == b.Size && compareMtime(a, b) == 0
+}
+
+// compareMtime orders two modification times (-1, 0, +1) at the precision
+// both can actually carry (WIL-8). Whole seconds lost sub-second edits: an
+// older source and a destination edited 800 ms later looked equally old.
+// Full nanoseconds would see every copy as changed, since a copy keeps the
+// source's mtime only to the destination filesystem's precision (100 ns on
+// SMB/NTFS, 10 ms on exFAT, whole seconds on HFS+). So each time's
+// precision is read from its trailing decimal zeros - a time stored at
+// 100 ns ends in at least two - and both are compared at the coarser of
+// the two. A time that happens to be exactly round is then compared more
+// coarsely than it needed to be, never more finely than it can be trusted;
+// at worst that is the whole-second comparison syncd always made.
+//
+// A state with MtimeNs 0 (a job_state row from before mtime_ns existed)
+// is compared at whole seconds.
+func compareMtime(a, b db.JobFileState) int {
+	if a.MtimeNs == 0 || b.MtimeNs == 0 {
+		return cmp.Compare(a.Mtime, b.Mtime)
+	}
+	g := max(mtimeGranularity(a.MtimeNs), mtimeGranularity(b.MtimeNs))
+	return cmp.Compare(floorDiv(a.MtimeNs, g), floorDiv(b.MtimeNs, g))
+}
+
+// mtimeGranularity returns the largest power of ten, up to one second,
+// that divides ns.
+func mtimeGranularity(ns int64) int64 {
+	g := int64(1)
+	for g < 1_000_000_000 && ns%(g*10) == 0 {
+		g *= 10
+	}
+	return g
+}
+
+func floorDiv(a, b int64) int64 {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
 }
 
 // FastCompare analyzes the state of both folders and returns a list of
 // required sync tasks. This is a direct port of file_sync_util's
 // internal/sync.Compare, with FileState{Size,ModTime} swapped for
-// db.JobFileState{Size,Mtime} (mtime as unix seconds). prev is the previous
+// db.JobFileState{Size,Mtime,MtimeNs} (times compared by compareMtime). prev is the previous
 // two-way state and is only consulted in FastTwoWay mode.
 //
 // skipped identifies paths this run's scan could not read (a symlink, an
@@ -87,7 +137,7 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			rState, rExists := right[relPath]
 			if !rExists {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
-			} else if lState.Size != rState.Size || lState.Mtime != rState.Mtime {
+			} else if !sameFastState(lState, rState) {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
 			}
 		}
@@ -112,7 +162,9 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			// different sizes still copy (the source is not older, and the
 			// two plainly differ).
 			rState, rExists := right[relPath]
-			if !rExists || lState.Mtime > rState.Mtime || (lState.Mtime == rState.Mtime && lState.Size != rState.Size) {
+			if !rExists {
+				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
+			} else if c := compareMtime(lState, rState); c > 0 || (c == 0 && lState.Size != rState.Size) {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
 			}
 		}
@@ -281,18 +333,18 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			rState, rOk := right[p]
 			prevState, prevOk := prev[p]
 
-			lChanged := lOk && (!prevOk || fastGetSig(lState) != fastGetSig(prevState))
-			rChanged := rOk && (!prevOk || fastGetSig(rState) != fastGetSig(prevState))
+			lChanged := lOk && (!prevOk || !sameFastState(lState, prevState))
+			rChanged := rOk && (!prevOk || !sameFastState(rState, prevState))
 			lDeleted := !lOk && prevOk
 			rDeleted := !rOk && prevOk
 
 			if lChanged && rChanged {
 				// Conflict: newer wins, and the older side's edit is kept
 				// as a conflict copy instead of being overwritten.
-				if lState.Mtime > rState.Mtime {
+				if c := compareMtime(lState, rState); c > 0 {
 					tasks = append(tasks, FastTask{Type: ConflictL2R, RelPath: p, Size: lState.Size})
 					newState[p] = lState
-				} else if rState.Mtime > lState.Mtime {
+				} else if c < 0 {
 					tasks = append(tasks, FastTask{Type: ConflictR2L, RelPath: p, Size: rState.Size})
 					newState[p] = rState
 				} else if lState.Size == rState.Size {

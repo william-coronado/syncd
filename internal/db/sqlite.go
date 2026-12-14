@@ -101,6 +101,15 @@ func Open(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate job_state schema: %w", err)
 	}
+	// Full-resolution mtime (WIL-8); NULL in rows an older syncd wrote.
+	hasMtimeNs, err := hasColumn(db, "job_state", "mtime_ns")
+	if err == nil && !hasMtimeNs {
+		_, err = db.Exec(`ALTER TABLE job_state ADD COLUMN mtime_ns INTEGER`)
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate job_state schema (mtime_ns): %w", err)
+	}
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS dir_manifest (
 			path TEXT PRIMARY KEY
