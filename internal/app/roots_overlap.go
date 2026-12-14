@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -26,7 +28,10 @@ import (
 // comparing path strings (WIL-7). On a case-insensitive volume - the macOS
 // default, and SMB shares - "testcase/backup" is inside "TestCase", which
 // no string comparison sees; identity also catches two spellings of one
-// directory through symlinks or bind mounts. A root that does not exist yet
+// directory through symlinks or bind mounts. It does not see a root that
+// sits under a bind mount of a directory inside the other root: the walk up
+// from it follows the mount's own path, never the other root's (see
+// docs/follow-ups.md). A root that does not exist yet
 // (an auto-created destination, two-way's roots on a first run) is located
 // by its deepest existing ancestor plus the names still to be created; see
 // rootContains.
@@ -121,53 +126,130 @@ func rootContains(parent, child rootLocation) (bool, error) {
 
 // sameEntryName reports whether two names not yet created in one directory
 // would name the same entry. Names are compared after NFC normalization -
-// APFS and SMB ignore the NFC/NFD difference; on a volume that does not, two
-// such names are treated as one, which can only refuse a pair, never let a
-// nested one through - and without regard to case when the directory's
-// volume ignores case.
+// APFS and SMB ignore the NFC/NFD difference - and, when the directory's
+// volume ignores case, under both simple and full Unicode case folding (so
+// "ß" matches "ss"). Where the volume draws a finer line than this, two
+// names are treated as one, which can only refuse a pair, never let a
+// nested one through.
 func sameEntryName(a, b string, caseInsensitive bool) bool {
 	a, b = norm.NFC.String(a), norm.NFC.String(b)
-	return a == b || (caseInsensitive && strings.EqualFold(a, b))
+	if a == b {
+		return true
+	}
+	if !caseInsensitive {
+		return false
+	}
+	return strings.EqualFold(a, b) || cases.Fold().String(a) == cases.Fold().String(b)
 }
 
 // caseInsensitiveDir reports whether dir's volume looks names up without
-// regard to case, by looking up one of dir's own entries (which live on
-// dir's volume, unlike dir's name, which belongs to its parent's) under its
-// case-flipped spelling. It only reads: it must not create a probe entry,
-// since this runs for --dry-run and on remote shares. When it cannot tell -
-// no entry with a letter in its name - it answers true, the answer that can
-// only refuse a pair.
+// regard to case. It only reads: it must not create a probe entry, since
+// this runs for --dry-run and on remote shares.
+//
+// It looks up an existing name under its case-flipped spelling: finding
+// nothing, or a different entry, means the volume tells case apart; finding
+// the same entry means it does not - unless that entry is a file with more
+// than one link, since "Foo" and "foo" may be two hard links to one file on
+// a case-sensitive volume (directories cannot be hard-linked). Names are
+// taken first from dir's own entries, which live on dir's volume, then from
+// dir and its ancestors while they are on the same device (a name belongs
+// to its parent directory's volume). Only when nothing answers does it
+// return true, the answer that can only refuse a pair.
 func caseInsensitiveDir(dir string) bool {
-	f, err := os.Open(dir)
+	if answer, ok := probeEntries(dir); ok {
+		return answer
+	}
+	dirInfo, err := os.Stat(dir)
 	if err != nil {
 		return true
+	}
+	dev, ok := deviceOf(dirInfo)
+	for cur := dir; ok; {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		parentInfo, err := os.Stat(parent)
+		if err != nil {
+			break
+		}
+		if pdev, pok := deviceOf(parentInfo); !pok || pdev != dev {
+			break
+		}
+		if answer, ok := probeName(parent, filepath.Base(cur)); ok {
+			return answer
+		}
+		cur = parent
+	}
+	return true
+}
+
+// probeEntries runs probeName over dir's own entries until one answers.
+func probeEntries(dir string) (insensitive, ok bool) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false, false
 	}
 	defer f.Close()
 	for {
 		entries, readErr := f.ReadDir(64)
 		for _, e := range entries {
-			name := e.Name()
-			flipped := flipCase(name)
-			if flipped == name {
-				continue
+			if answer, ok := probeName(dir, e.Name()); ok {
+				return answer, true
 			}
-			orig, err := os.Lstat(filepath.Join(dir, name))
-			if err != nil {
-				continue
-			}
-			other, err := os.Lstat(filepath.Join(dir, flipped))
-			if errors.Is(err, os.ErrNotExist) {
-				return false
-			}
-			if err != nil {
-				continue
-			}
-			return os.SameFile(orig, other)
 		}
 		if readErr != nil {
-			return true
+			return false, false
 		}
 	}
+}
+
+// probeName looks up dir/name under its case-flipped spelling. ok is false
+// when that says nothing about the volume: the name has no letter to flip,
+// a lookup failed for another reason than "not there", or both spellings
+// reach one file with several hard links.
+func probeName(dir, name string) (insensitive, ok bool) {
+	flipped := flipCase(name)
+	if flipped == name {
+		return false, false
+	}
+	orig, err := os.Lstat(filepath.Join(dir, name))
+	if err != nil {
+		return false, false
+	}
+	other, err := os.Lstat(filepath.Join(dir, flipped))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, true
+	}
+	if err != nil {
+		return false, false
+	}
+	if !os.SameFile(orig, other) {
+		return false, true
+	}
+	if orig.IsDir() {
+		return true, true
+	}
+	if links, known := linkCount(orig); known && links == 1 {
+		return true, true
+	}
+	return false, false
+}
+
+func deviceOf(info os.FileInfo) (uint64, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return uint64(st.Dev), true
+}
+
+func linkCount(info os.FileInfo) (uint64, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return uint64(st.Nlink), true
 }
 
 // flipCase swaps upper- and lower-case letters in s.

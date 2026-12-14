@@ -75,6 +75,8 @@ func TestRootsOverlap_CaseInsensitiveVolume(t *testing.T) {
 		{"same directory via other case", "TestCase", "TESTCASE", true},
 		{"absent roots under an absent parent, differing case", "Missing", "missing/a", true},
 		{"absent roots under an absent parent, differing case, reversed", "missing/a", "MISSING", true},
+		{"absent roots whose names match only under full case folding", "Strasse", "STRASSE/a", true},
+		{"absent roots, sharp s vs ss", "Straße", "strasse/a", true},
 		{"distinct siblings", "TestCase", "other", false},
 		{"name prefix is not nesting", "testcase2", "TestCase", false},
 		{"distinct absent siblings", "Missing/a", "missing/b", false},
@@ -103,7 +105,7 @@ func TestRootsOverlap_CaseSensitiveVolumeAllowsDistinctDirs(t *testing.T) {
 	if volumeIsCaseInsensitive(t, base) {
 		t.Skip("temp dir is on a case-insensitive volume")
 	}
-	for _, d := range []string{"Data", "data"} {
+	for _, d := range []string{"Data", "data", "empty"} {
 		if err := os.Mkdir(filepath.Join(base, d), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
@@ -113,6 +115,7 @@ func TestRootsOverlap_CaseSensitiveVolumeAllowsDistinctDirs(t *testing.T) {
 		{"Data", "data/backup"},
 		{"data/backup", "Data"},
 		{"Missing", "missing/a"},
+		{"empty/Missing", "empty/missing/a"},
 	}
 	for _, tc := range cases {
 		got, err := rootsOverlap(filepath.Join(base, tc.a), filepath.Join(base, tc.b))
@@ -189,5 +192,53 @@ func TestRunInit_RejectsNestedRootsViaOtherCase(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(local, "nested")); !os.IsNotExist(err) {
 		t.Fatalf("rejected init still created the nested remote root: lstat err = %v", err)
+	}
+}
+
+// TestCaseInsensitiveDir_AgreesWithVolume pins the probe behind
+// sameEntryName to the volume's real behavior, on whichever kind of volume
+// the temp dir is: an empty directory (nothing of its own to probe) must
+// fall back to its ancestors on the same volume, not to a guess.
+func TestCaseInsensitiveDir_AgreesWithVolume(t *testing.T) {
+	base := t.TempDir()
+	want := volumeIsCaseInsensitive(t, base)
+	empty := filepath.Join(base, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatalf("mkdir empty: %v", err)
+	}
+	if got := caseInsensitiveDir(empty); got != want {
+		t.Fatalf("caseInsensitiveDir(empty dir) = %v, volume case-insensitive = %v", got, want)
+	}
+}
+
+// TestCaseInsensitiveDir_HardLinksAreNotEvidence covers a case-sensitive
+// directory whose only entries are two hard links to one file, named "Foo"
+// and "fOO" (each the other's case-flipped spelling, which is what the probe
+// looks up): finding the same file under both must not be read as "this
+// volume ignores case".
+func TestCaseInsensitiveDir_HardLinksAreNotEvidence(t *testing.T) {
+	base := t.TempDir()
+	if volumeIsCaseInsensitive(t, base) {
+		t.Skip("temp dir is on a case-insensitive volume")
+	}
+	dir := filepath.Join(base, "links")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("mkdir links: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Foo"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write Foo: %v", err)
+	}
+	if err := os.Link(filepath.Join(dir, "Foo"), filepath.Join(dir, "fOO")); err != nil {
+		t.Fatalf("link fOO: %v", err)
+	}
+	if caseInsensitiveDir(dir) {
+		t.Fatal("caseInsensitiveDir took differently cased hard links as proof the volume ignores case")
+	}
+	got, err := rootsOverlap(filepath.Join(dir, "Missing"), filepath.Join(dir, "missing", "a"))
+	if err != nil {
+		t.Fatalf("rootsOverlap: %v", err)
+	}
+	if got {
+		t.Fatal("distinct absent roots under a case-sensitive directory were reported as overlapping")
 	}
 }
