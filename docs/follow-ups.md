@@ -218,3 +218,17 @@ keeps its content but may be renamed to NFC), and an entry swapped for
 another spelling between the listing and the claim is restored under the
 listed one. Done = read the stored name with `getattrlistat(ATTR_CMN_NAME)`
 (not exported by `x/sys/unix`), or cache one listing per directory per cycle.
+
+### 37. Root overlap misses a root under a bind mount of the other's subdirectory
+
+`internal/app/roots_overlap.go` (`rootContains`) — containment is found by
+walking up from one root's directory looking for the other's by identity. A
+Linux bind mount that exposes a directory *inside* root A at another path,
+with root B beneath that mount, is not caught: the walk up from B follows the
+mount's own path and never reaches A. A bind mount of A itself, or the same
+directory under two names, is caught. Rare for a sync pair and not caught by
+the string comparison this replaced either. Done = also compare each
+directory on B's walk against A's mount table entries (`/proc/self/mountinfo`
+root field), or reject a root that is itself under a bind mount. Also
+accepted: two concurrent processes creating roots during the check, which
+any validate-then-create sequence shares.
