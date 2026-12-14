@@ -23,6 +23,10 @@ func executeRoot(t *testing.T, args ...string) (string, error) {
 		// PersistentPreRun sets this on the command that ran; the cobra
 		// tree is package state shared across tests.
 		syncCmd.SilenceUsage = false
+		// A parsed flag keeps its value between Execute calls.
+		if f := rootCmd.Flags().Lookup("version"); f != nil {
+			_ = f.Value.Set("false")
+		}
 	})
 	err := rootCmd.Execute()
 	return out.String(), err

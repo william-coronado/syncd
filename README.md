@@ -23,6 +23,32 @@ cause lock or write instability.
 
 ## Commands
 
+### `syncd version`
+
+Prints which build you are running. Include it in bug reports. `syncd
+--version` prints the same thing.
+
+```console
+$ syncd version
+syncd v0.0.0-20261126000850-e9f2b0396be4
+revision: e9f2b0396be4d549d98a457aa0ef49b95aea3e07 (clean)
+go: go1.26.11
+platform: darwin/arm64
+```
+
+`revision` is the commit the binary was built from; `(dirty)` means the
+checkout had uncommitted or untracked files. `go build` and
+`deploy/deploy.sh` record it automatically when building from a git
+checkout. `go run` and builds from a source archive report `unknown`. To
+name a release, override the first line:
+
+```bash
+go build -ldflags "-X syncd/internal/cli.version=v1.2.3" -o syncd ./cmd/syncd
+```
+
+This reports the binary you invoke. A `syncd watch` service that has not been
+restarted since an upgrade is still running the previous build.
+
 ### `syncd init`
 
 Bootstraps a local/remote pair before the first real sync: creates `--local`
