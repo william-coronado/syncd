@@ -518,3 +518,28 @@ func treeSnapshot(t *testing.T, root string) map[string]string {
 	}
 	return snap
 }
+
+// A scoped (fsnotify-driven) cycle whose batch names a path reserved
+// because it is the remote root's state: a local file there must not be
+// uploaded over the live state, nor the remote state downloaded.
+func TestRunRobustScoped_StateUnderRemoteRootIgnoresBatchPaths(t *testing.T) {
+	isolatedHome(t)
+	local, remote := t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(remote, ".synclock"), "")
+	writeTestFile(t, filepath.Join(local, "doc.txt"), "doc")
+	writeTestFile(t, filepath.Join(local, "st", "x.log"), "a local file at the remote state path")
+	state := filepath.Join(remote, "st")
+	writeTestFile(t, filepath.Join(state, "live.db"), "live")
+	err := RunWatch(context.Background(), WatchConfig{LocalRoot: local, RemoteRoot: remote, StateDir: state, NoTrash: true},
+		func(ctx context.Context, p RobustParams, matcher *fs.IgnoreMatcher, cfg WatchConfig) error {
+			batch := map[string]struct{}{"doc.txt": {}, "st": {}, "st/x.log": {}, "st/live.db": {}}
+			_, _, err := RunRobustScoped(ctx, p, batch)
+			return err
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertExists(t, filepath.Join(remote, "doc.txt"))
+	assertAbsent(t, filepath.Join(remote, "st", "x.log"))
+	assertAbsent(t, filepath.Join(local, "st", "live.db"))
+}
