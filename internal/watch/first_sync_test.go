@@ -25,7 +25,7 @@ func TestRun_FirstSyncAppliesDespiteEarlyLocalEvents(t *testing.T) {
 	for _, tc := range []struct {
 		policy   app.FirstSyncPolicy
 		want     string // content of doc on both sides afterwards
-		conflict bool   // a _conflict_ copy is expected (keep-both)
+		conflict bool   // a _conflict_ copy holding the local version is expected (keep-both)
 	}{
 		{app.FirstSyncLocal, "local version", false},
 		{app.FirstSyncRemote, "remote version!", false},
@@ -58,7 +58,7 @@ func TestRun_FirstSyncAppliesDespiteEarlyLocalEvents(t *testing.T) {
 				waitFor(t, 4*time.Second, func() bool {
 					return readOr(filepath.Join(local, "doc")) == tc.want &&
 						readOr(filepath.Join(remote, "doc")) == tc.want &&
-						(!tc.conflict || hasConflictCopy(local) && hasConflictCopy(remote))
+						(!tc.conflict || conflictCopyHolds(local, "local version") && conflictCopyHolds(remote, "local version"))
 				}, func() string {
 					return "local doc=" + readOr(filepath.Join(local, "doc")) + " remote doc=" + readOr(filepath.Join(remote, "doc"))
 				})
@@ -99,8 +99,14 @@ func TestRun_FirstSyncDoesNotApplyAfterInitialization(t *testing.T) {
 	// event), then the local one.
 	writeAt(t, filepath.Join(remote, "doc"), "remote edit", time.Now().Add(-time.Minute))
 	writeAt(t, filepath.Join(local, "doc"), "local edit!", time.Now())
-	waitFor(t, 4*time.Second, func() bool { return hasConflictCopy(local) && hasConflictCopy(remote) },
-		func() string { return "no conflict copy: local doc=" + readOr(filepath.Join(local, "doc")) })
+	// Keep both: the remote edit is canonical, the local edit is kept as a
+	// conflict copy on both sides.
+	waitFor(t, 4*time.Second, func() bool {
+		return conflictCopyHolds(local, "local edit!") && conflictCopyHolds(remote, "local edit!") &&
+			readOr(filepath.Join(local, "doc")) == "remote edit" && readOr(filepath.Join(remote, "doc")) == "remote edit"
+	}, func() string {
+		return "local doc=" + readOr(filepath.Join(local, "doc")) + " remote doc=" + readOr(filepath.Join(remote, "doc"))
+	})
 }
 
 func firstSyncParams(t *testing.T, local, remote string, policy app.FirstSyncPolicy) (app.RobustParams, func()) {
@@ -152,6 +158,19 @@ func hasConflictCopy(dir string) bool {
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if strings.Contains(e.Name(), "_conflict_") {
+			return true
+		}
+	}
+	return false
+}
+
+// conflictCopyHolds reports whether dir has a _conflict_ copy whose
+// content is want - a copy that lost the version it was meant to keep does
+// not count.
+func conflictCopyHolds(dir, want string) bool {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "_conflict_") && readOr(filepath.Join(dir, e.Name())) == want {
 			return true
 		}
 	}
