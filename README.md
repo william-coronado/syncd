@@ -483,6 +483,34 @@ be moved to the trash, the delete fails and is retried next run rather than
 made unrecoverable. The trash is readable only by you. `--no-trash` turns
 it off.
 
+**Restoring from the trash** (`syncd restore`):
+
+```bash
+syncd restore --list --root ~/dev                      # every trashed version from ~/dev
+syncd restore --list --root ~/dev --path notes         # just notes/ (or one file)
+syncd restore --root ~/dev --path notes/a.md           # restore the only version
+syncd restore --root ~/dev --path notes/a.md --version 2026-12-14/dev-1a2b3c4d/notes/a.md.101530
+syncd restore --root ~/dev --path notes/a.md --to /tmp/a.md   # restore elsewhere
+```
+
+`--list` shows each version's day (and time of day, when the same path was
+trashed more than once that day: later ones carry a `.HHMMSS` suffix),
+root, path, size, last-modified time and ID. Restoring copies the version
+back and leaves it in the trash, creating missing parent directories. With
+several versions it asks you to pick one with `--version` (an ID, or a day
+holding only one). An existing file at the destination is never touched:
+use `--to` to restore elsewhere, or `--force` to replace it, which first
+keeps a copy of it in the trash. A file that appears there while restoring
+is left alone too, on any filesystem with exclusive rename or hard links
+(every local disk); on one without, such as some SMB shares, syncd can
+only check just before publishing. A version whose name only looks like a
+same-day repeat (`build.123456`) can also be restored by that name.
+`--path` is relative to `--root`. A path deleted on a network share was never trashed, and
+`restore` says so when the root is on one. Pass `--state-dir` if the
+deleting command used one; `--json` prints the result, or the listing as
+`{"versions": [...]}` (with a `network_note` for a root on a network
+filesystem), as JSON.
+
 **`--max-delete`.** An unattended run that plans to delete more files from
 one side than the limit allows stops before changing anything. The value is
 a count (`100`; `0` forbids deleting), a percentage of the files on that
