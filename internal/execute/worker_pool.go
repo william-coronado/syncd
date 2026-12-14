@@ -195,7 +195,7 @@ func runUpload(state SyncState, action reconcile.Action) Result {
 			return state.Trash.PreserveFrom(held, leaf, state.RemoteRoot, action.Path)
 		}
 	}
-	if err := fs.CopyChecked(state.LocalTree, relativeSource(state.LocalTree.Name(), local), state.RemoteTree, rel, present, checkObserved(scanned), preserve); err != nil {
+	if err := fs.CopyVerified(state.LocalTree, relativeSource(state.LocalTree.Name(), local), state.RemoteTree, rel, present, checkObserved(scanned), preserve, scannedContent(local)); err != nil {
 		if os.IsExist(err) || os.IsNotExist(err) {
 			err = fmt.Errorf("%w: %v", ErrDestinationChanged, err)
 		}
@@ -225,7 +225,7 @@ func runDownload(state SyncState, action reconcile.Action) Result {
 			return state.Trash.PreserveFrom(held, leaf, state.LocalRoot, action.Path)
 		}
 	}
-	if err := fs.CopyChecked(state.RemoteTree, relativeSource(state.RemoteTree.Name(), remote), state.LocalTree, rel, present, checkObserved(scanned), preserve); err != nil {
+	if err := fs.CopyVerified(state.RemoteTree, relativeSource(state.RemoteTree.Name(), remote), state.LocalTree, rel, present, checkObserved(scanned), preserve, scannedContent(remote)); err != nil {
 		if os.IsExist(err) || os.IsNotExist(err) {
 			err = fmt.Errorf("%w: %v", ErrDestinationChanged, err)
 		}
@@ -264,6 +264,12 @@ func runDelete(state SyncState, action reconcile.Action, deleteLocal bool) Resul
 			{Path: action.Path, Delete: true},
 		},
 	}
+}
+
+// scannedContent is the content a copy of entry must deliver for the
+// manifest row built from entry to describe what was published (WIL-9).
+func scannedContent(entry fs.FileEntry) fs.Expected {
+	return fs.Expected{Size: entry.Size, Hash: entry.Hash}
 }
 
 func relativeSource(root string, entry fs.FileEntry) string {

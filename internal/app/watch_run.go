@@ -156,6 +156,9 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 		// One window for the daemon's whole life: the limit is a rolling
 		// total across cycles, not a per-cycle allowance.
 		DeleteWindow: NewDeleteWindow(DefaultDeleteWindow),
+		// Also for the daemon's life: a path whose verified copy failed is
+		// rehashed by whichever later cycle scans it next.
+		Rehash: NewRehashSet(),
 		ApproveDeletes: func(fingerprint string) bool {
 			return runtime.ConsumeDeleteApproval(paths.ApprovePath, fingerprint)
 		},

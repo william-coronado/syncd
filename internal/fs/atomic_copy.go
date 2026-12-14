@@ -1,6 +1,8 @@
 package fs
 
 import (
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -10,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+	"lukechampine.com/blake3"
 )
 
 // AtomicCopyFile is the unscoped convenience API. Sync operations use
@@ -36,7 +39,7 @@ func AtomicCopyFileInRoots(srcRoot, srcRel, dstRoot, dstRel string) error {
 }
 
 func CopyBetween(source *Tree, srcRel string, dest *Tree, dstRel string) error {
-	return copyBetween(source, srcRel, dest, dstRel, nil, false, nil)
+	return copyBetween(source, srcRel, dest, dstRel, nil, false, nil, nil)
 }
 
 // CopyChecked stages the incoming data before taking the destination out
@@ -46,10 +49,33 @@ func CopyBetween(source *Tree, srcRel string, dest *Tree, dstRel string) error {
 // preserve, after publication); a check that reads content should do so
 // only on its first call (see execute.checkObserved).
 func CopyChecked(source *Tree, srcRel string, dest *Tree, dstRel string, present bool, check EntryCheck, preserve func(*Tree, string) error) error {
-	return copyBetween(source, srcRel, dest, dstRel, check, !present, preserve)
+	return copyBetween(source, srcRel, dest, dstRel, check, !present, preserve, nil)
 }
 
-func copyBetween(source *Tree, srcRel string, dest *Tree, dstRel string, check EntryCheck, absent bool, preserve func(*Tree, string) error) error {
+// Expected is the content a copy's source must deliver: the size and
+// BLAKE3 hash of the version the approved scan saw (Hash "" checks only the
+// size).
+type Expected struct {
+	Size int64
+	Hash string
+}
+
+// ErrSourceChanged reports that a copy's source no longer held the scanned
+// version: the staged copy was discarded and nothing was published.
+var ErrSourceChanged = errors.New("source changed since scan")
+
+// CopyVerified is CopyChecked for a copy whose outcome will be recorded as
+// want (WIL-9). It hashes the bytes as they stream into the staging file -
+// the exact bytes it would publish - and publishes only if they are want;
+// otherwise it discards the staged copy, leaves the destination untouched,
+// and returns ErrSourceChanged. A recorded baseline then always describes
+// the published bytes, even when the source was edited after the scan
+// (same size and mtime included).
+func CopyVerified(source *Tree, srcRel string, dest *Tree, dstRel string, present bool, check EntryCheck, preserve func(*Tree, string) error, want Expected) error {
+	return copyBetween(source, srcRel, dest, dstRel, check, !present, preserve, &want)
+}
+
+func copyBetween(source *Tree, srcRel string, dest *Tree, dstRel string, check EntryCheck, absent bool, preserve func(*Tree, string) error, want *Expected) error {
 	src, err := source.openRegular(srcRel)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrSourceUnavailable, err)
@@ -58,6 +84,9 @@ func copyBetween(source *Tree, srcRel string, dest *Tree, dstRel string, check E
 	srcInfo, err := src.Stat()
 	if err != nil {
 		return err
+	}
+	if want != nil && srcInfo.Size() != want.Size {
+		return fmt.Errorf("%w: %s is %d bytes, scan saw %d", ErrSourceChanged, srcRel, srcInfo.Size(), want.Size)
 	}
 	parent, leaf, err := dest.parent(dstRel, 0o755)
 	if err != nil {
@@ -70,8 +99,24 @@ func copyBetween(source *Tree, srcRel string, dest *Tree, dstRel string, check E
 	}
 	defer tmp.Close()
 	defer unix.Unlinkat(fd(parent), tmpName, 0)
-	if _, err := io.Copy(tmp, src); err != nil {
-		return fmt.Errorf("copy bytes: %w", err)
+	if want == nil {
+		if _, err := io.Copy(tmp, src); err != nil {
+			return fmt.Errorf("copy bytes: %w", err)
+		}
+	} else {
+		h := blake3.New(32, nil)
+		n, err := io.Copy(io.MultiWriter(tmp, h), src)
+		if err != nil {
+			return fmt.Errorf("copy bytes: %w", err)
+		}
+		if n != want.Size {
+			return fmt.Errorf("%w: copied %d bytes of %s, scan saw %d", ErrSourceChanged, n, srcRel, want.Size)
+		}
+		if want.Hash != "" {
+			if got := hex.EncodeToString(h.Sum(nil)); got != want.Hash {
+				return fmt.Errorf("%w: content of %s does not match the scanned hash", ErrSourceChanged, srcRel)
+			}
+		}
 	}
 	if err := tmp.Sync(); err != nil {
 		return fmt.Errorf("sync temp file: %w", err)

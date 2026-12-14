@@ -95,6 +95,16 @@ edit made mid-cycle. The fast executor does the same when given the scan
 passes): a deferred task is reported as an error after the others finish,
 and two-way keeps the previous baseline for its paths.
 
+**Verified copies** (`fs.CopyVerified`): robust uploads, downloads and
+both conflict copies hash the bytes as they stream into the staging file
+and publish only if they are the scanned size and hash; otherwise the staged
+copy is discarded (`fs.ErrSourceChanged`, a failed action, no manifest
+update) and the next cycle rescans. Keep it — a manifest row must describe
+the bytes actually published, or a later revert reads as "unchanged". The
+watch daemon's `app.RehashSet` makes the next cycle that scans such a path
+hash it afresh, since an edit that kept size and mtime would otherwise hit
+the `HashIfChanged` cache.
+
 **Manifest remote stat**: `file_manifest.remote_size/remote_mtime` (NULL =
 same as local) key the remote side's `HashIfChanged` cache; scanners get the
 remote view via `db.RemoteStatView`.
