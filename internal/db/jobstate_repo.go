@@ -7,14 +7,19 @@ import (
 )
 
 // JobFileState is one file's fast-sync signature: size plus modification
-// time. Mtime is whole Unix seconds; MtimeNs is the full-resolution time in
-// Unix nanoseconds, or 0 for a row written before syncd recorded it (WIL-8),
-// which the fast reconciler then compares at whole seconds.
+// time. Mtime is whole Unix seconds and Nsec the nanoseconds past it
+// (0-999999999), valid only when HasNsec is set (WIL-8). A row written
+// before syncd recorded them has HasNsec false, and the fast reconciler
+// compares it at whole seconds; HasNsec keeps such a row apart from a time
+// that is exactly on a second. The sub-second part is stored on its own,
+// never as time.UnixNano(), which cannot represent times outside roughly
+// 1678-2262.
 type JobFileState struct {
 	Path    string
 	Size    int64
 	Mtime   int64
-	MtimeNs int64
+	Nsec    int64
+	HasNsec bool
 }
 
 type JobStateRepo struct{ db *sql.DB }
@@ -22,7 +27,7 @@ type JobStateRepo struct{ db *sql.DB }
 func NewJobStateRepo(db *sql.DB) *JobStateRepo { return &JobStateRepo{db: db} }
 
 func (r *JobStateRepo) Load(ctx context.Context, job string) (map[string]JobFileState, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT path, size, mtime, mtime_ns FROM job_state WHERE job = ?`, job)
+	rows, err := r.db.QueryContext(ctx, `SELECT path, size, mtime, mtime_nsec FROM job_state WHERE job = ?`, job)
 	if err != nil {
 		return nil, fmt.Errorf("query job_state: %w", err)
 	}
@@ -34,7 +39,7 @@ func (r *JobStateRepo) Load(ctx context.Context, job string) (map[string]JobFile
 		if err := rows.Scan(&s.Path, &s.Size, &s.Mtime, &ns); err != nil {
 			return nil, fmt.Errorf("scan job_state: %w", err)
 		}
-		s.MtimeNs = ns.Int64
+		s.Nsec, s.HasNsec = ns.Int64, ns.Valid
 		out[s.Path] = s
 	}
 	if err := rows.Err(); err != nil {
@@ -56,15 +61,15 @@ func (r *JobStateRepo) Replace(ctx context.Context, job string, states map[strin
 	if _, err = tx.ExecContext(ctx, `DELETE FROM job_state WHERE job = ?`, job); err != nil {
 		return fmt.Errorf("clear job_state: %w", err)
 	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO job_state(job, path, size, mtime, mtime_ns) VALUES(?, ?, ?, ?, ?)`)
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO job_state(job, path, size, mtime, mtime_nsec) VALUES(?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare job_state insert: %w", err)
 	}
 	defer stmt.Close()
 	for _, s := range states {
 		var ns any
-		if s.MtimeNs != 0 {
-			ns = s.MtimeNs
+		if s.HasNsec {
+			ns = s.Nsec
 		}
 		if _, err = stmt.ExecContext(ctx, job, s.Path, s.Size, s.Mtime, ns); err != nil {
 			return fmt.Errorf("insert job_state %s: %w", s.Path, err)

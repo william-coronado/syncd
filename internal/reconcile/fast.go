@@ -65,70 +65,96 @@ func fastGetSig(s db.JobFileState) fastSignature {
 }
 
 // sameFastState reports whether a and b have the same size and the same
-// modification time at the precision both carry (compareMtime).
-func sameFastState(a, b db.JobFileState) bool {
-	return a.Size == b.Size && compareMtime(a, b) == 0
+// modification time to within precision g (compareMtime).
+func sameFastState(a, b db.JobFileState, g int64) bool {
+	return a.Size == b.Size && compareMtime(a, b, g) == 0
 }
 
-// compareMtime orders two modification times (-1, 0, +1) at the precision
-// both can actually carry (WIL-8). Whole seconds lost sub-second edits: an
-// older source and a destination edited 800 ms later looked equally old.
-// Full nanoseconds would see every copy as changed, since a copy keeps the
-// source's mtime only to the destination filesystem's precision (100 ns on
-// SMB/NTFS, 10 ms on exFAT, whole seconds on HFS+). So each time's
-// precision is read from its trailing decimal zeros - a time stored at
-// 100 ns ends in at least two - and both are compared at the coarser of
-// the two. A time that happens to be exactly round is then compared more
-// coarsely than it needed to be, never more finely than it can be trusted;
-// at worst that is the whole-second comparison syncd always made.
+// compareMtime orders two modification times (-1, 0, +1), treating times
+// less than g nanoseconds apart as equal (WIL-8). Whole seconds lost
+// sub-second edits: an older source and a destination edited 800 ms later
+// looked equally old. Full nanoseconds would see every copy as changed,
+// since a copy keeps the source's mtime only to the destination
+// filesystem's precision - 100 ns on SMB/NTFS, 10 ms on exFAT, whole
+// seconds on HFS+, two seconds on FAT, rounded down or up. g is that
+// precision for the pair of trees being compared (comparePrecision), and a
+// tolerance rather than a floor, so a time rounded up still matches.
 //
-// Whole seconds are compared first, and the sub-second parts only to break
-// a tie: MtimeNs is time.UnixNano(), which wraps for times outside roughly
-// 1678-2262, so ordering absolute nanoseconds would put a file dated 1601
-// after one dated 2026. The sub-second part survives the wrap (it is
-// MtimeNs minus Mtime seconds, both wrapped alike). A state with MtimeNs 0
-// (a job_state row from before mtime_ns existed) is compared at whole
-// seconds.
-func compareMtime(a, b db.JobFileState) int {
-	if c := cmp.Compare(a.Mtime, b.Mtime); c != 0 {
-		return c
+// Whole seconds decide first when they are further apart than any
+// precision; Nsec is the sub-second part on its own, so this never depends
+// on time.UnixNano(), which cannot represent times outside roughly
+// 1678-2262. A state without a sub-second part (a job_state row an older
+// syncd wrote) is compared at whole seconds, as syncd always did.
+func compareMtime(a, b db.JobFileState, g int64) int {
+	if !a.HasNsec || !b.HasNsec {
+		return cmp.Compare(a.Mtime, b.Mtime)
 	}
-	subA, okA := subsecond(a)
-	subB, okB := subsecond(b)
-	if !okA || !okB {
+	if ds := a.Mtime - b.Mtime; ds > 2 || ds < -2 {
+		return cmp.Compare(a.Mtime, b.Mtime)
+	}
+	d := (a.Mtime-b.Mtime)*1_000_000_000 + (a.Nsec - b.Nsec)
+	if d > -g && d < g {
 		return 0
 	}
-	g := max(mtimeGranularity(subA), mtimeGranularity(subB))
-	return cmp.Compare(subA/g, subB/g)
+	return cmp.Compare(d, 0)
 }
 
-// subsecond returns s's nanoseconds past its whole second, if s carries
-// them.
-func subsecond(s db.JobFileState) (int64, bool) {
-	if s.MtimeNs == 0 {
-		return 0, false
+// fatPrecision is the coarsest timestamp precision considered: FAT's two
+// seconds.
+const fatPrecision = 2_000_000_000
+
+// treePrecision is the timestamp precision files shows: the finest one any
+// of its times carries, from 1 ns up to FAT's 2 s. A single time cannot
+// tell a precise filesystem from a coarse one - on a nanosecond filesystem
+// a time may still happen to end in zeros, or have been set to a round
+// value by an extractor - but one tree read as a whole can: a nanosecond
+// filesystem shows nanoseconds on practically every file it wrote, while a
+// coarse one never does. A tree with no sub-second information reads as
+// 1 ns; its times are compared at whole seconds anyway.
+func treePrecision(files map[string]db.JobFileState) int64 {
+	p, seen := int64(fatPrecision), false
+	for _, s := range files {
+		if !s.HasNsec {
+			continue
+		}
+		seen = true
+		if p = min(p, timePrecision(s)); p == 1 {
+			break
+		}
 	}
-	sub := s.MtimeNs - s.Mtime*1_000_000_000
-	if sub < 0 || sub >= 1_000_000_000 {
-		return 0, false
+	if !seen {
+		return 1
 	}
-	return sub, true
+	return p
 }
 
-// mtimeGranularity returns the largest power of ten, up to one second,
-// that divides ns (one second for 0).
-func mtimeGranularity(ns int64) int64 {
+// timePrecision is the coarsest precision s's time is consistent with:
+// the largest power of ten up to a second that divides its nanoseconds, or
+// two seconds for an even whole second.
+func timePrecision(s db.JobFileState) int64 {
+	if s.Nsec == 0 {
+		if s.Mtime%2 == 0 {
+			return fatPrecision
+		}
+		return 1_000_000_000
+	}
 	g := int64(1)
-	for g < 1_000_000_000 && ns%(g*10) == 0 {
+	for g < 1_000_000_000 && s.Nsec%(g*10) == 0 {
 		g *= 10
 	}
 	return g
 }
 
+// comparePrecision is the precision two trees can be compared at: the
+// coarser of the two. A time copied from one to the other keeps only that.
+func comparePrecision(left, right map[string]db.JobFileState) int64 {
+	return max(treePrecision(left), treePrecision(right))
+}
+
 // FastCompare analyzes the state of both folders and returns a list of
 // required sync tasks. This is a direct port of file_sync_util's
 // internal/sync.Compare, with FileState{Size,ModTime} swapped for
-// db.JobFileState{Size,Mtime,MtimeNs} (times compared by compareMtime). prev is the previous
+// db.JobFileState{Size,Mtime,Nsec} (times compared by compareMtime). prev is the previous
 // two-way state and is only consulted in FastTwoWay mode.
 //
 // skipped identifies paths this run's scan could not read (a symlink, an
@@ -142,6 +168,9 @@ func mtimeGranularity(ns int64) int64 {
 func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, skipped SkipSet) FastResult {
 	var tasks []FastTask
 	newState := make(map[string]db.JobFileState)
+	// One precision for every comparison in this run, cross-side or
+	// against prev (whose states came from these same two trees).
+	g := comparePrecision(left, right)
 
 	if mode == FastMirror {
 		for relPath, lState := range left {
@@ -152,7 +181,7 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			rState, rExists := right[relPath]
 			if !rExists {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
-			} else if !sameFastState(lState, rState) {
+			} else if !sameFastState(lState, rState, g) {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
 			}
 		}
@@ -179,7 +208,7 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			rState, rExists := right[relPath]
 			if !rExists {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
-			} else if c := compareMtime(lState, rState); c > 0 || (c == 0 && lState.Size != rState.Size) {
+			} else if c := compareMtime(lState, rState, g); c > 0 || (c == 0 && lState.Size != rState.Size) {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
 			}
 		}
@@ -348,15 +377,15 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			rState, rOk := right[p]
 			prevState, prevOk := prev[p]
 
-			lChanged := lOk && (!prevOk || !sameFastState(lState, prevState))
-			rChanged := rOk && (!prevOk || !sameFastState(rState, prevState))
+			lChanged := lOk && (!prevOk || !sameFastState(lState, prevState, g))
+			rChanged := rOk && (!prevOk || !sameFastState(rState, prevState, g))
 			lDeleted := !lOk && prevOk
 			rDeleted := !rOk && prevOk
 
 			if lChanged && rChanged {
 				// Conflict: newer wins, and the older side's edit is kept
 				// as a conflict copy instead of being overwritten.
-				if c := compareMtime(lState, rState); c > 0 {
+				if c := compareMtime(lState, rState, g); c > 0 {
 					tasks = append(tasks, FastTask{Type: ConflictL2R, RelPath: p, Size: lState.Size})
 					newState[p] = lState
 				} else if c < 0 {

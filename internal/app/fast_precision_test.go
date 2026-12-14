@@ -93,8 +93,8 @@ func TestSyncOnceTwoWay_PersistsFullResolutionBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := state["doc"].MtimeNs; got != mtime.UnixNano() {
-		t.Fatalf("baseline MtimeNs = %d, want %d", got, mtime.UnixNano())
+	if got := state["doc"]; !got.HasNsec || got.Nsec != int64(mtime.Nanosecond()) {
+		t.Fatalf("baseline = %+v, want sub-second %d recorded", got, mtime.Nanosecond())
 	}
 
 	confirmCalled := false

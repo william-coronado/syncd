@@ -479,7 +479,7 @@ func toJobFileStates(files map[string]fs.FileEntry) map[string]db.JobFileState {
 	for path, f := range files {
 		st := db.JobFileState{Path: path, Size: f.Size, Mtime: f.Mtime}
 		if !f.ModTime.IsZero() {
-			st.MtimeNs = f.ModTime.UnixNano()
+			st.Nsec, st.HasNsec = int64(f.ModTime.Nanosecond()), true
 		}
 		out[path] = st
 	}

@@ -60,7 +60,13 @@ func TestJobStateRoundTripsNanosecondMtime(t *testing.T) {
 	defer dbh.Close()
 	repo := NewJobStateRepo(dbh)
 	ctx := context.Background()
-	in := map[string]JobFileState{"a": {Path: "a", Size: 5, Mtime: 1_700_000_000, MtimeNs: 1_700_000_000_123_456_789}}
+	in := map[string]JobFileState{
+		"a":     {Path: "a", Size: 5, Mtime: 1_700_000_000, Nsec: 123_456_789, HasNsec: true},
+		"round": {Path: "round", Size: 5, Mtime: 1_700_000_000, Nsec: 0, HasNsec: true},
+		"epoch": {Path: "epoch", Size: 5, Mtime: 0, Nsec: 0, HasNsec: true},
+		// Out of time.UnixNano's range (year 1601): stored losslessly.
+		"y1601": {Path: "y1601", Size: 5, Mtime: -11_644_473_600, Nsec: 5, HasNsec: true},
+	}
 	if err := repo.Replace(ctx, "j", in); err != nil {
 		t.Fatal(err)
 	}
@@ -68,13 +74,31 @@ func TestJobStateRoundTripsNanosecondMtime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got["a"] != in["a"] {
-		t.Fatalf("got %+v, want %+v", got["a"], in["a"])
+	for k, want := range in {
+		if got[k] != want {
+			t.Fatalf("%s: got %+v, want %+v", k, got[k], want)
+		}
+	}
+}
+
+// Review of #17: two processes opening the same pre-migration database can
+// both see mtime_nsec missing; the one whose ALTER loses must not fail.
+func TestAddColumn_LosingAMigrationRaceIsNotAnError(t *testing.T) {
+	dbh, err := Open(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dbh.Close()
+	orig := columnExists
+	t.Cleanup(func() { columnExists = orig })
+	columnExists = func(*sql.DB, string, string) (bool, error) { return false, nil } // stale: the other process already added it
+	if err := addColumn(dbh, "job_state", "mtime_nsec", "INTEGER"); err != nil {
+		t.Fatalf("addColumn after a concurrent migration: %v", err)
 	}
 }
 
 // A state database written before mtime_ns existed opens, gains the column,
-// and loads its rows with MtimeNs 0 (seconds only).
+// and loads its rows without a sub-second part (HasNsec false).
 func TestJobStateMigratesSecondsOnlyDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")
 	old, err := sql.Open("sqlite", path)
