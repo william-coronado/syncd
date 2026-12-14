@@ -1,0 +1,9 @@
+Have a look to the bugs and enhancements in Linear. I would like start with WIL-5
+
+---
+
+Would be better to fix all high priority bugs now or later?
+
+---
+
+Ship WIL-5 with PR. Watch for reviews. Then start WIL-7 next

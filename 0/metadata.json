@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9SV70P6NYMYF0A5HH1FSXD6",
+  "session_id": "0c8a9a09-699f-4dfe-9ccc-787a4b68b067",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-14T08:37:54.803823Z",
+  "branch": "wcorona/wil-5-refuse-hash-sync-when-a-previously-synced",
+  "checkpoints_count": 2,
+  "save_step_count": 2,
+  "files_touched": [
+    "CLAUDE.md",
+    "docs/follow-ups.md",
+    "internal/app/sync_once.go",
+    "internal/app/sync_once_test.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "ab3e6fb4467f",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 139933,
+    "cache_read_tokens": 2254830,
+    "output_tokens": 14939,
+    "api_call_count": 19
+  },
+  "session_token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 139933,
+    "cache_read_tokens": 2254830,
+    "output_tokens": 14939,
+    "api_call_count": 19
+  },
+  "redaction": {
+    "replacements": 9,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 6,
+      "key_context": 3,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 2
+  }
+}
