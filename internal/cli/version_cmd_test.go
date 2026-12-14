@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"errors"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -23,7 +25,7 @@ func TestDescribeBuild(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		override string
+		override buildStamp
 		info     *debug.BuildInfo
 		want     []string
 	}{
@@ -39,9 +41,28 @@ func TestDescribeBuild(t *testing.T) {
 		},
 		{
 			name:     "ldflags override",
-			override: "v1.2.3",
+			override: buildStamp{version: "v1.2.3"},
 			info:     stamped("false"),
 			want:     []string{"syncd v1.2.3", "revision: " + sha + " (clean)", "go: go1.26.11", platform},
+		},
+		{
+			// deploy.sh names the commit itself: Go 1.26 stamps a nested
+			// worktree build with the enclosing checkout's commit.
+			name:     "revision override replaces the stamp",
+			override: buildStamp{revision: "0123456789abcdef0123456789abcdef01234567", modified: "true"},
+			info:     stamped("false"),
+			want:     []string{"syncd (devel)", "revision: 0123456789abcdef0123456789abcdef01234567 (dirty)", "go: go1.26.11", platform},
+		},
+		{
+			name:     "deploy names both",
+			override: buildStamp{version: "0123456-dirty", revision: "0123456789abcdef0123456789abcdef01234567", modified: "true"},
+			info:     stamped("false"),
+			want:     []string{"syncd 0123456-dirty", "revision: 0123456789abcdef0123456789abcdef01234567 (dirty)", "go: go1.26.11", platform},
+		},
+		{
+			name:     "revision override without a stamp",
+			override: buildStamp{revision: "0123456789abcdef0123456789abcdef01234567", modified: "false"},
+			want:     []string{"syncd (devel)", "revision: 0123456789abcdef0123456789abcdef01234567 (clean)", "go: " + runtime.Version(), platform},
 		},
 		{
 			// go run, go test, or a build from a source tarball.
@@ -67,7 +88,7 @@ func TestDescribeBuild(t *testing.T) {
 // Both spellings must print the same report, and nothing else.
 func TestVersionCommandAndFlag(t *testing.T) {
 	info, _ := debug.ReadBuildInfo()
-	want := describeBuild(version, info)
+	want := describeBuild(buildStamp{version, revision, modified}, info)
 	for _, arg := range []string{"version", "--version"} {
 		t.Run(arg, func(t *testing.T) {
 			got, err := executeRoot(t, arg)
@@ -78,5 +99,25 @@ func TestVersionCommandAndFlag(t *testing.T) {
 				t.Errorf("syncd %s printed:\n%s\nwant:\n%s", arg, got, want)
 			}
 		})
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("stdout closed") }
+
+// A report that could not be written must make `syncd version` fail.
+func TestVersionCommandReportsWriteErrors(t *testing.T) {
+	var stderr bytes.Buffer
+	rootCmd.SetOut(failingWriter{})
+	rootCmd.SetErr(&stderr)
+	rootCmd.SetArgs([]string{"version"})
+	t.Cleanup(func() {
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+	})
+	if err := rootCmd.Execute(); err == nil {
+		t.Fatal("syncd version succeeded although its output could not be written")
 	}
 }

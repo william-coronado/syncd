@@ -485,13 +485,23 @@ for i in "${!t_dest[@]}"; do
 done
 
 # --- build, once per platform -----------------------------------------------------
+# Name the build for `syncd version` explicitly: Go 1.26 stamps a build from
+# a linked worktree inside the main checkout with the main checkout's commit
+# (in its pseudo-version too). The first line gets the label this script
+# prints; dirty means what Go's own stamp means: tracked or untracked changes.
+build_ldflags=""
+if build_rev="$(git -C "$REPO" rev-parse HEAD 2>/dev/null)"; then
+	build_modified=false
+	[[ -z "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]] || build_modified=true
+	build_ldflags="-X syncd/internal/cli.version=$rev -X syncd/internal/cli.revision=$build_rev -X syncd/internal/cli.modified=$build_modified"
+fi
 for i in "${!t_dest[@]}"; do
 	plat="${t_plat[$i]}"
 	out="$work_dir/syncd-${plat%/*}-${plat#*/}"
 	[[ -f "$out" ]] && continue
 	step "Building for $plat"
 	# modernc.org/sqlite is pure Go, so every build is static and cgo-free.
-	(cd "$REPO" && GOOS="${plat%/*}" GOARCH="${plat#*/}" CGO_ENABLED=0 go build -trimpath -o "$out" ./cmd/syncd)
+	(cd "$REPO" && GOOS="${plat%/*}" GOARCH="${plat#*/}" CGO_ENABLED=0 go build -trimpath -ldflags "$build_ldflags" -o "$out" ./cmd/syncd)
 done
 
 # --- copy, then install / restart / wait on every target in parallel ------------

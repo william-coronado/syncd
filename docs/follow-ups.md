@@ -220,10 +220,11 @@ listed one. Done = read the stored name with `getattrlistat(ATTR_CMN_NAME)`
 
 ### 37. Go 1.26 stamps the wrong revision in a linked git worktree
 
-`syncd version` reports what `go build` stamps. With Go 1.26.11, a linked
-worktree nested inside its main checkout (as `.claude/worktrees/*` are) gets
-the **main checkout's** commit, and one outside any checkout gets none; an
-ordinary checkout is correct, and so is Go 1.27.4 in all three. Only builds
-from a worktree are affected, and `deploy/deploy.sh` is meant to run from the
-main checkout. Done = `go.mod` requires a toolchain that stamps worktrees
-correctly (re-run the three builds above to confirm).
+`syncd version` reports what `go build` stamps unless the build overrides
+it. With Go 1.26.11, a linked worktree nested inside its main checkout (as
+`.claude/worktrees/*` are) gets the **main checkout's** commit, and one
+outside any checkout gets none; an ordinary checkout is correct, and so is
+Go 1.27.4 in all three. `deploy/deploy.sh` sets the revision from git, so
+only a plain `go build` in a worktree is affected. Done = `go.mod` requires
+a toolchain that stamps worktrees correctly (re-run the three builds above
+to confirm), and the override in `deploy.sh` can go.

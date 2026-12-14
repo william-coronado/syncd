@@ -20,6 +20,8 @@ One cross-platform Go binary that merges two directory-sync tools:
 - **`syncd version`** (and `--version`) — the VCS revision, dirty flag, Go
   version and platform from `debug.ReadBuildInfo`; release builds may override
   the name with `-ldflags "-X syncd/internal/cli.version=..."`.
+  `deploy/deploy.sh` also sets `cli.revision`/`cli.modified` from git, since
+  Go 1.26 stamps a nested worktree build with the main checkout's commit.
 
 The fast/slow split is fundamentally **when you hash**: `sync` never hashes
 (fast, can't see content-only changes); `watch` hashes (robust over SMB). One
