@@ -201,3 +201,79 @@ func TestRestore_NotInTrashAndBadPath(t *testing.T) {
 		t.Errorf("other root: err = %v", err)
 	}
 }
+
+func TestRestore_RejectsAbsolutePath(t *testing.T) {
+	root, trashDir, trash := restoreFixture(t)
+	trashFile(t, trash, root, "notes/a.txt", "a")
+	if _, err := Restore(RestoreOptions{TrashDir: trashDir, Root: root, Path: "/notes/a.txt"}); err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Errorf("err = %v", err)
+	}
+	assertAbsent(t, filepath.Join(root, "notes", "a.txt"))
+}
+
+// A directory at the bare name is not an earlier version of a suffixed
+// file, and a suffixed file folded into a version can still be named by
+// what it is stored as.
+func TestListTrash_SuffixFolding(t *testing.T) {
+	root, trashDir, trash := restoreFixture(t)
+	trashFile(t, trash, root, "build/out.txt", "o")
+	trashFile(t, trash, root, "build.123456", "b")
+	vs, err := ListTrash(trashDir, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]bool{}
+	for _, v := range vs {
+		paths[v.Path] = true
+	}
+	if !paths["build.123456"] || !paths["build/out.txt"] || len(vs) != 2 {
+		t.Fatalf("versions = %+v", vs)
+	}
+
+	trashFile(t, trash, root, "x", "bare")
+	trashFile(t, trash, root, "x.101010", "distinct")
+	res, err := Restore(RestoreOptions{TrashDir: trashDir, Root: root, Path: "x.101010"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(root, "x.101010")); got != "distinct" || res.Version.StoredAs != "x.101010" {
+		t.Errorf("restored %q, version %+v", got, res.Version)
+	}
+}
+
+func TestListTrash_CleansPrefix(t *testing.T) {
+	root, trashDir, trash := restoreFixture(t)
+	trashFile(t, trash, root, "notes/a.md", "a")
+	for _, prefix := range []string{"./notes/a.md", "notes/./", "notes/sub/.."} {
+		if vs, err := ListTrash(trashDir, nil, prefix); err != nil || len(vs) != 1 {
+			t.Errorf("prefix %q: %d versions, %v", prefix, len(vs), err)
+		}
+	}
+	if _, err := ListTrash(trashDir, nil, "../x"); err == nil {
+		t.Error("a prefix outside the root was accepted")
+	}
+}
+
+func TestVersionTimeKey_OrdersCollisionNumbers(t *testing.T) {
+	keys := []string{"", "10:15:30", "10:15:30 #2", "10:15:30 #9", "10:15:30 #10", "10:15:31"}
+	for i := 1; i < len(keys); i++ {
+		if !(versionTimeKey(keys[i-1]) < versionTimeKey(keys[i])) {
+			t.Errorf("%q sorts after %q", keys[i-1], keys[i])
+		}
+	}
+}
+
+func TestRestore_ThroughSymlinkedRoot(t *testing.T) {
+	root, trashDir, trash := restoreFixture(t)
+	trashFile(t, trash, root, "a.txt", "a")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(RestoreOptions{TrashDir: trashDir, Root: link, Path: "a.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(root, "a.txt")); got != "a" {
+		t.Errorf("restored %q", got)
+	}
+}

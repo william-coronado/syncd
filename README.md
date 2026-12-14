@@ -500,8 +500,12 @@ back and leaves it in the trash, creating missing parent directories. With
 several versions it asks you to pick one with `--version` (an ID, or a day
 holding only one). An existing file at the destination is never touched:
 use `--to` to restore elsewhere, or `--force` to replace it, which first
-keeps a copy of it in the trash; a file that appears there while restoring
-is left alone too. A path deleted on a network share was never trashed, and
+keeps a copy of it in the trash. A file that appears there while restoring
+is left alone too, on any filesystem with exclusive rename or hard links
+(every local disk); on one without, such as some SMB shares, syncd can
+only check just before publishing. A version whose name only looks like a
+same-day repeat (`build.123456`) can also be restored by that name.
+`--path` is relative to `--root`. A path deleted on a network share was never trashed, and
 `restore` says so when the root is on one. Pass `--state-dir` if the
 deleting command used one; `--json` prints the listing or result as JSON.
 

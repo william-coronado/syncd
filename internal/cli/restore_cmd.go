@@ -46,6 +46,9 @@ recycle bin. Pass --state-dir if the deleting command was given one.`,
 		stateDir := restoreStateDir
 		if stateDir == "" {
 			stateDir = app.DefaultStateDir()
+			if stateDir == "" {
+				return errors.New("cannot find the default state directory (no home directory): pass --state-dir")
+			}
 		}
 		trashDir := filepath.Join(stateDir, fs.TrashDirName)
 		out := cmd.OutOrStdout()
@@ -55,6 +58,9 @@ recycle bin. Pass --state-dir if the deleting command was given one.`,
 				folders = app.TrashRootFolders(restoreRoot)
 			}
 			versions, err := app.ListTrash(trashDir, folders, restorePath)
+			if errors.Is(err, app.ErrNoTrash) && restoreRoot != "" {
+				return fmt.Errorf("%w%s", err, app.NetworkHint(restoreRoot))
+			}
 			if err != nil {
 				return err
 			}

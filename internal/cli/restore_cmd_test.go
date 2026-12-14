@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/pflag"
 
@@ -43,8 +44,22 @@ func TestRestoreCmd_ListAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(out, "n.txt") < 2 || !strings.Contains(out, "TRASHED") {
-		t.Errorf("listing:\n%s", out)
+	day := time.Now().Format("2006-01-02")
+	folder := fs.RootFolder(root)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 || !strings.Contains(lines[0], "TRASHED") || !strings.Contains(lines[0], "ID") {
+		t.Fatalf("listing:\n%s", out)
+	}
+	for i, line := range lines[1:] {
+		f := strings.Fields(line)
+		// first: TRASHED ROOT PATH SIZE MODIFIED(date time) ID;
+		// a same-day repeat has a time after the day.
+		if i == 1 {
+			f = append(f[:1], f[2:]...)
+		}
+		if len(f) != 7 || f[0] != day || f[1] != folder || f[2] != "n.txt" || f[3] != "3" || f[4] != day || !strings.HasPrefix(f[6], day+"/"+folder+"/n.txt") {
+			t.Errorf("row %d = %q", i, line)
+		}
 	}
 
 	_, err = runRestore(t, "--state-dir", state, "--root", root, "--path", "n.txt")

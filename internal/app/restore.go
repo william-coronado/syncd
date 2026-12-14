@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,10 +28,14 @@ type TrashVersion struct {
 	Time string `json:"time,omitempty"`
 	// RootFolder is the root it came from: the root's base name and a
 	// short hash of its full path (fs.RootFolder).
-	RootFolder string    `json:"root_folder"`
-	Path       string    `json:"path"`
-	Size       int64     `json:"size"`
-	ModTime    time.Time `json:"modified"`
+	RootFolder string `json:"root_folder"`
+	Path       string `json:"path"`
+	// StoredAs is the file's name inside the root folder when it differs
+	// from Path (a same-day repeat's suffixed name). A file whose own name
+	// merely looks suffixed can be named by this too.
+	StoredAs string    `json:"stored_as,omitempty"`
+	Size     int64     `json:"size"`
+	ModTime  time.Time `json:"modified"`
 }
 
 // ErrNoTrash reports that the trash directory does not exist.
@@ -55,7 +60,10 @@ func ListTrash(trashDir string, rootFolders []string, prefix string) ([]TrashVer
 	for _, r := range rootFolders {
 		keepRoot[r] = true
 	}
-	prefix = strings.Trim(filepath.ToSlash(prefix), "/")
+	prefix, err = cleanRel(prefix, true)
+	if err != nil {
+		return nil, err
+	}
 	var out []TrashVersion
 	for _, day := range days {
 		if !day.IsDir() {
@@ -75,14 +83,23 @@ func ListTrash(trashDir string, rootFolders []string, prefix string) ([]TrashVer
 			base := filepath.Join(trashDir, day.Name(), root.Name())
 			err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 				if err != nil {
+					if errors.Is(err, os.ErrNotExist) {
+						return nil // pruned while listing
+					}
 					return err
 				}
-				if !d.Type().IsRegular() {
-					return nil // directories, symlinks: never trashed files
+				if d.IsDir() {
+					return nil
 				}
 				info, err := d.Info()
+				if errors.Is(err, os.ErrNotExist) {
+					return nil
+				}
 				if err != nil {
 					return err
+				}
+				if !info.Mode().IsRegular() {
+					return nil // symlinks, special files: never trashed files
 				}
 				rel, _ := filepath.Rel(base, p)
 				v := TrashVersion{
@@ -93,7 +110,8 @@ func ListTrash(trashDir string, rootFolders []string, prefix string) ([]TrashVer
 				// A suffixed name is a later version of the same path only
 				// if that day's first version (the bare name) is beside it.
 				if m := sameDaySuffix.FindStringSubmatch(d.Name()); m != nil {
-					if _, err := os.Lstat(filepath.Join(filepath.Dir(p), m[1])); err == nil {
+					if bare, err := os.Lstat(filepath.Join(filepath.Dir(p), m[1])); err == nil && bare.Mode().IsRegular() {
+						v.StoredAs = v.Path
 						v.Path = path.Join(path.Dir(v.Path), m[1])
 						v.Time = m[2][:2] + ":" + m[2][2:4] + ":" + m[2][4:]
 						if m[3] != "" {
@@ -101,7 +119,7 @@ func ListTrash(trashDir string, rootFolders []string, prefix string) ([]TrashVer
 						}
 					}
 				}
-				if prefix == "" || v.Path == prefix || strings.HasPrefix(v.Path, prefix+"/") {
+				if under(v.Path, prefix) || (v.StoredAs != "" && under(v.StoredAs, prefix)) {
 					out = append(out, v)
 				}
 				return nil
@@ -134,7 +152,32 @@ func versionTimeKey(t string) string {
 		return ""
 	}
 	hms, n, _ := strings.Cut(t, " #")
-	return fmt.Sprintf("%s %06s", hms, n)
+	num, _ := strconv.Atoi(n)
+	return fmt.Sprintf("%s %09d", hms, num)
+}
+
+func under(p, prefix string) bool {
+	return prefix == "" || p == prefix || strings.HasPrefix(p, prefix+"/")
+}
+
+// cleanRel validates a root-relative path given on the command line: it
+// must not be absolute or leave the root. It is returned cleaned and
+// "/"-separated ("" for the root itself, if allowEmpty).
+func cleanRel(p string, allowEmpty bool) (string, error) {
+	if p == "" && allowEmpty {
+		return "", nil
+	}
+	if filepath.IsAbs(p) || strings.HasPrefix(filepath.ToSlash(p), "/") {
+		return "", fmt.Errorf("--path must be relative to the root, not absolute: %s", p)
+	}
+	c := filepath.Clean(p)
+	if c == "." && allowEmpty {
+		return "", nil
+	}
+	if !filepath.IsLocal(c) {
+		return "", fmt.Errorf("--path must name something inside the root: %s", p)
+	}
+	return filepath.ToSlash(c), nil
 }
 
 // TrashRootFolders are the trash folder names root may have been trashed
@@ -180,10 +223,10 @@ type RestoreOptions struct {
 
 // RestoreResult reports a restore.
 type RestoreResult struct {
-	Version     TrashVersion
-	Destination string
+	Version     TrashVersion `json:"version"`
+	Destination string       `json:"destination"`
 	// Replaced: an existing file was replaced (its copy is in the trash).
-	Replaced bool
+	Replaced bool `json:"replaced"`
 }
 
 // ErrAmbiguousVersion reports several versions matching a restore.
@@ -204,27 +247,27 @@ func Restore(opts RestoreOptions) (RestoreResult, error) {
 	if opts.Root == "" || opts.Path == "" {
 		return RestoreResult{}, errors.New("--root and --path are required")
 	}
-	rel := strings.Trim(filepath.ToSlash(filepath.Clean(opts.Path)), "/")
-	if !filepath.IsLocal(filepath.FromSlash(rel)) {
-		return RestoreResult{}, fmt.Errorf("--path must be relative to --root and inside it: %s", opts.Path)
+	rel, err := cleanRel(opts.Path, false)
+	if err != nil {
+		return RestoreResult{}, err
 	}
 	all, err := ListTrash(opts.TrashDir, TrashRootFolders(opts.Root), rel)
 	if err != nil {
 		if errors.Is(err, ErrNoTrash) {
-			return RestoreResult{}, fmt.Errorf("%w; nothing has been trashed with this --state-dir%s", err, networkHint(opts.Root))
+			return RestoreResult{}, fmt.Errorf("%w; nothing has been trashed with this --state-dir%s", err, NetworkHint(opts.Root))
 		}
 		return RestoreResult{}, err
 	}
 	var versions []TrashVersion
 	for _, v := range all {
-		if v.Path == rel {
+		if v.Path == rel || v.StoredAs == rel {
 			versions = append(versions, v)
 		}
 	}
 	v, err := pickVersion(versions, opts.Version)
 	if err != nil {
 		if errors.Is(err, ErrNotInTrash) {
-			err = fmt.Errorf("%s: %w (it was not deleted by syncd from a local disk, its day expired under --trash-days, or it was deleted with --no-trash)%s", rel, err, networkHint(opts.Root))
+			err = fmt.Errorf("%s: %w (it was not deleted by syncd from a local disk, its day expired under --trash-days, or it was deleted with --no-trash)%s", rel, err, NetworkHint(opts.Root))
 		}
 		return RestoreResult{}, err
 	}
@@ -235,6 +278,10 @@ func Restore(opts RestoreOptions) (RestoreResult, error) {
 		root, err := filepath.Abs(opts.Root)
 		if err != nil {
 			return RestoreResult{}, err
+		}
+		// A symlink to the root restores into the root it names.
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			root = resolved
 		}
 		if info, err := os.Stat(root); err != nil || !info.IsDir() {
 			return RestoreResult{}, fmt.Errorf("root %s is not a directory: restore with --to, or recreate the root first", root)
@@ -290,6 +337,9 @@ func Restore(opts RestoreOptions) (RestoreResult, error) {
 		}
 	}
 	if err := sfs.CopyChecked(source, filepath.FromSlash(v.ID), target, destRel, present, check, preserve); err != nil {
+		if errors.Is(err, os.ErrNotExist) && !lexists(filepath.Join(opts.TrashDir, filepath.FromSlash(v.ID))) {
+			return res, fmt.Errorf("restore %s: version %s left the trash while restoring (its day expired under --trash-days?)", dest, v.ID)
+		}
 		if os.IsExist(err) {
 			return res, fmt.Errorf("%w: %s appeared while restoring; it was left alone", ErrDestinationExists, dest)
 		}
@@ -328,9 +378,14 @@ func versionIDs(vs []TrashVersion) string {
 	return strings.Join(ids, ", ")
 }
 
-// networkHint explains, for a root on a network filesystem, why its
+func lexists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+// NetworkHint explains, for a root on a network filesystem, why its
 // deletions have no local copy.
-func networkHint(root string) string {
+func NetworkHint(root string) string {
 	if root == "" || !sfs.OnNetworkFilesystem(root) {
 		return ""
 	}
