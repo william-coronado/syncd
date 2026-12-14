@@ -235,3 +235,41 @@ func TestCompareMtime_OutsideUnixNanoRange(t *testing.T) {
 	res := FastCompare(FastUpdate, tree(y1601), tree(y2026), nil, SkipSet{})
 	requireTasks(t, res)
 }
+
+// Review of #17: move detection keyed on size + whole seconds only.
+// Two files that vanished in the same second collided, so neither move was
+// found, and a new file that merely shared a vanished file's size and
+// second was taken for it - renaming the old content into place on the
+// other side while the baseline recorded the two as in sync.
+func TestFastTwoWay_MoveSignatureUsesSubSecondPrecision(t *testing.T) {
+	a, b := at(5, 100_000_000), at(5, 900_000_000)
+
+	t.Run("same-second files are told apart", func(t *testing.T) {
+		prev := map[string]db.JobFileState{"a": a, "b": b, "x": fine}
+		left := map[string]db.JobFileState{"a2": a, "b2": b, "x": fine}
+		right := map[string]db.JobFileState{"a": a, "b": b, "x": fine}
+		res := FastCompare(FastTwoWay, left, right, prev, SkipSet{})
+		requireTasks(t, res, "MoveR a2", "MoveR b2")
+		for _, task := range res.Tasks {
+			if want := map[string]string{"a2": "a", "b2": "b"}[task.RelPath]; task.OldRelPath != want {
+				t.Fatalf("%s moved from %s, want %s", task.RelPath, task.OldRelPath, want)
+			}
+		}
+	})
+
+	t.Run("same size and second but a different time is not a move", func(t *testing.T) {
+		prev := map[string]db.JobFileState{"a": a, "x": fine}
+		left := map[string]db.JobFileState{"new": b, "x": fine}
+		right := map[string]db.JobFileState{"a": a, "x": fine}
+		res := FastCompare(FastTwoWay, left, right, prev, SkipSet{})
+		requireTasks(t, res, "CopyL2R new", "DeleteR a")
+	})
+
+	t.Run("legacy baseline still detects a unique move", func(t *testing.T) {
+		prev := map[string]db.JobFileState{"a": legacy(5)}
+		left := map[string]db.JobFileState{"a2": at(5, 300_000_000)}
+		right := map[string]db.JobFileState{"a": at(5, 300_000_000)}
+		res := FastCompare(FastTwoWay, left, right, prev, SkipSet{})
+		requireTasks(t, res, "MoveR a2")
+	})
+}

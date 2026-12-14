@@ -57,11 +57,43 @@ type fastSignature struct {
 	Mtime int64
 }
 
-// fastGetSig keys move detection: size plus whole seconds, as it always
-// has. A coarser key only makes signature collisions (which fall back to
-// copy+delete) likelier, never a wrong move.
+// fastGetSig buckets move-detection candidates by size plus whole seconds.
+// It is only the coarse key: matchMove then requires the same time at the
+// trees' shared precision, so files in the same second are told apart.
 func fastGetSig(s db.JobFileState) fastSignature {
 	return fastSignature{Size: s.Size, Mtime: s.Mtime}
+}
+
+// matchMove returns the one vanished path (from missing, keyed by
+// fastGetSig, states in prev) that state can be a rename of: the same size
+// and the same time at precision g (compareMtime; a rename keeps the
+// mtime). None or several matching - ambiguous - is no match, and both
+// sides fall through to copy+delete, which is always correct; picking one
+// arbitrarily could move the wrong file (review of #17: the whole-second
+// key alone took a new file for a vanished one that merely shared its size
+// and second).
+func matchMove(missing map[fastSignature][]string, prev map[string]db.JobFileState, state db.JobFileState, g int64) (string, bool) {
+	found := ""
+	for _, cand := range missing[fastGetSig(state)] {
+		if sameFastState(prev[cand], state, g) {
+			if found != "" {
+				return "", false
+			}
+			found = cand
+		}
+	}
+	return found, found != ""
+}
+
+// dropCandidate removes path from missing once a move has claimed it.
+func dropCandidate(missing map[fastSignature][]string, sig fastSignature, path string) {
+	list := missing[sig]
+	for i, p := range list {
+		if p == path {
+			missing[sig] = append(list[:i:i], list[i+1:]...)
+			return
+		}
+	}
 }
 
 // sameFastState reports whether a and b have the same size and the same
@@ -221,28 +253,20 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			}
 		}
 	} else if mode == FastTwoWay {
-		// Build signature -> path lookups for files that vanished from each
-		// side since prev, so a "new" path elsewhere can be matched back to
-		// where it came from (a rename/move). Signatures are {Size,Mtime}
-		// only, so two vanished files can collide on the same signature; a
-		// collision must not let either be picked arbitrarily (that risks
-		// emitting a move to the wrong destination, which is data loss). If
-		// a signature collides, drop it from the map entirely so the later
-		// lookup simply misses and both paths safely fall through to the
-		// slower-but-always-correct copy/delete path.
-		leftMissingSigs := make(map[fastSignature]string)
-		leftMissingCollided := make(map[fastSignature]bool)
-		rightMissingSigs := make(map[fastSignature]string)
-		rightMissingCollided := make(map[fastSignature]bool)
+		// Collect, per side, the files that vanished since prev, bucketed by
+		// size + whole seconds, so a "new" path elsewhere can be matched back
+		// to where it came from (a rename/move). matchMove picks a candidate
+		// only if exactly one in the bucket has the same time at the trees'
+		// shared precision; an ambiguous match must never be resolved
+		// arbitrarily (a move to the wrong destination is data loss), so
+		// both paths then fall through to the slower-but-always-correct
+		// copy/delete path.
+		leftMissing := make(map[fastSignature][]string)
+		rightMissing := make(map[fastSignature][]string)
 
-		// Iterate prev via a sorted slice, not a bare map. This loop has no
-		// order-dependent side effect today - collision handling is symmetric
-		// (see leftMissingCollided/rightMissingCollided below), so any visit
-		// order converges on the same leftMissingSigs/rightMissingSigs - but
-		// sorting costs nothing at these sizes and matches the determinism
-		// this whole function is documented to guarantee (see the allPaths
-		// sort a few lines below), rather than leaving that reasoning
-		// unstated (docs/follow-ups.md #2).
+		// Iterate prev via a sorted slice, not a bare map, so each bucket's
+		// order - and so FastCompare's output - is deterministic
+		// (docs/follow-ups.md #2).
 		prevPaths := make([]string, 0, len(prev))
 		for p := range prev {
 			prevPaths = append(prevPaths, p)
@@ -261,24 +285,10 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			}
 			sig := fastGetSig(state)
 			if _, ok := left[path]; !ok {
-				if leftMissingCollided[sig] {
-					// already known to collide; nothing to do
-				} else if _, exists := leftMissingSigs[sig]; exists {
-					delete(leftMissingSigs, sig)
-					leftMissingCollided[sig] = true
-				} else {
-					leftMissingSigs[sig] = path
-				}
+				leftMissing[sig] = append(leftMissing[sig], path)
 			}
 			if _, ok := right[path]; !ok {
-				if rightMissingCollided[sig] {
-					// already known to collide; nothing to do
-				} else if _, exists := rightMissingSigs[sig]; exists {
-					delete(rightMissingSigs, sig)
-					rightMissingCollided[sig] = true
-				} else {
-					rightMissingSigs[sig] = path
-				}
+				rightMissing[sig] = append(rightMissing[sig], path)
 			}
 		}
 
@@ -324,7 +334,7 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			rState, rOk := right[p]
 
 			if lOk && !rOk {
-				if oldPath, ok := leftMissingSigs[fastGetSig(lState)]; ok {
+				if oldPath, ok := matchMove(leftMissing, prev, lState, g); ok {
 					// MoveR renames right's oldPath to p, so oldPath must
 					// still actually be there to rename. If right has
 					// independently deleted or renamed it elsewhere since
@@ -336,19 +346,19 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 					if _, oldExistsOnRight := right[oldPath]; oldExistsOnRight {
 						tasks = append(tasks, FastTask{Type: MoveR, RelPath: p, OldRelPath: oldPath})
 						newState[p] = lState
-						delete(leftMissingSigs, fastGetSig(lState))
+						dropCandidate(leftMissing, fastGetSig(lState), oldPath)
 						processedMoves[oldPath] = true
 						processedMoves[p] = true
 					}
 				}
 			} else if rOk && !lOk {
-				if oldPath, ok := rightMissingSigs[fastGetSig(rState)]; ok {
+				if oldPath, ok := matchMove(rightMissing, prev, rState, g); ok {
 					// Symmetric guard for MoveL: oldPath must still exist on
 					// left to rename from.
 					if _, oldExistsOnLeft := left[oldPath]; oldExistsOnLeft {
 						tasks = append(tasks, FastTask{Type: MoveL, RelPath: p, OldRelPath: oldPath})
 						newState[p] = rState
-						delete(rightMissingSigs, fastGetSig(rState))
+						dropCandidate(rightMissing, fastGetSig(rState), oldPath)
 						processedMoves[oldPath] = true
 						processedMoves[p] = true
 					}
