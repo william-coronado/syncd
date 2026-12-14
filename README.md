@@ -62,10 +62,14 @@ Flags:
 - `--job` — run only this named job from the config file
 - `--config` — config file path (default `~/.syncd.yaml`)
 - `--hash` — use the robust, hash-based engine (same three-way reconciler as
-  `syncd watch`) instead of the fast size+mtime reconciler for this run
+  `syncd watch`) instead of the fast size+mtime reconciler for this run.
+  Two-way only: see "The `--hash` bridge" below
 - `--yes` — skip the interactive confirmation prompt (needed for unattended/
   scripted runs)
 - `--dry-run` — print the summary and exit without changing anything
+
+Exit status: 0 on success, 1 on failure, 3 when a `two-way` run completed
+but left unresolved conflicts (see "Conflict strategy").
 - `--max-delete`, `--no-trash`, `--trash-days` — see "Delete safety" below
 
 #### Batch config file (`~/.syncd.yaml`)
@@ -106,6 +110,14 @@ same run through the robust, BLAKE3-hash-based three-way engine that
 fast reconciler's own job-state table. Use it for an occasional, more
 thorough verification pass, or when you don't trust size+mtime alone (e.g.
 after an interrupted run, a restore, or clock skew between machines).
+
+That engine always reconciles **both ways**, so `--hash` runs two-way jobs
+only. A standalone `syncd sync --left … --right … --hash` with no `--mode`
+means two-way. An explicit `--mode mirror` or `--mode update` with `--hash`,
+or a batch run with `--hash` that includes a mirror or update job, is
+refused before anything is read or changed: it would otherwise download
+right-only files and propagate deletions from either side, which a one-way
+job must never do. Drop `--hash` for a one-way sync.
 
 ### `syncd watch` — always-on daemon
 
@@ -330,8 +342,18 @@ differs (robust/hash-based engine only):
 4. Update the manifest for both the canonical and the conflict paths.
 
 The fast reconciler's `two-way` mode instead applies "newer mtime wins" when
-both sides changed the same file since the last run — no conflict copy is
-created.
+both sides changed the same file since the last run; the older version is
+kept beside it as a `_conflict_<timestamp>` copy first.
+
+When both sides changed and the modification times are **equal** but the
+sizes differ, size+mtime cannot tell which edit is newer, so the fast
+reconciler leaves both files untouched and records no baseline for them.
+The run lists every one of them under `UNRESOLVED` - in the confirm
+prompt, the `--dry-run` summary, and the output of `--yes` and batch runs -
+and exits with status **3** (other failures exit
+1) after completing its other work. They are reported on every run until you
+resolve them: keep the version you want on both sides, or run with `--hash`,
+which compares content and keeps both versions as a conflict copy.
 
 ## Directory sync
 
@@ -405,6 +427,19 @@ written under:
   across jobs would let two jobs whose trees contain the same relative path
   corrupt each other's three-way baseline. The fast path doesn't need this:
   its `job_state` table is already namespaced per job.
+
+An ad-hoc `--left`/`--right` run is identified by its roots made absolute
+and cleaned, so `--left docs`, `--left ./docs/` and `--left "$PWD/docs"`
+(from the same directory) share one history. State that an older syncd
+saved under a different spelling of the same roots is moved to that
+identity on the next real run (`--dry-run` reads it but moves nothing);
+if several such spellings have state, none is adopted and the run starts a
+fresh baseline, which never deletes. Once a run's own identity has a
+baseline, state left under older spellings is superseded, and a real run
+removes it. Named jobs from `~/.syncd.yaml` keep their own state, separate
+from any ad-hoc run on the same roots. Names of the form
+`cli-<12 hex digits>` are reserved for ad-hoc runs, and a config job using
+one is refused.
 - `sync-roots-<pair>.lock` — shared by `sync` and `watch` for the same roots
 - `sync-<pair>.log` — the watch log for this root pair
 - `trash/` — files deleted from local disks (see "Delete safety")
@@ -463,6 +498,8 @@ service definition for the machine it runs on.
 - `deploy/systemd/syncd.timer` + `deploy/systemd/syncd-verify.service` —
   **optional**, install both together: a periodic `syncd sync --hash`
   verification pass, independent of the watch daemon's own deep scan.
+  Like any `--hash` run it is two-way only: keep it on `--left`/`--right`
+  (as shipped), or point it at a two-way config job with `--job NAME`.
 - `deploy/launchd/com.user.syncd.plist` — a launchd agent template.
 
 ### Updating installed machines: `deploy/deploy.sh`

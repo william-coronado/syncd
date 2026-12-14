@@ -63,6 +63,9 @@ type RobustParams struct {
 	// differ between the two sides (see FirstSyncPolicy). The zero value
 	// keeps both.
 	FirstSync FirstSyncPolicy
+	// Rehash, if set, makes the next cycle that scans a path whose verified
+	// copy failed hash it afresh (see RehashSet). nil trusts the cache.
+	Rehash *RehashSet
 }
 
 // refusalSampleSize caps the paths listed in a DeleteRefusal.
@@ -221,10 +224,12 @@ func RunRobustOnce(ctx context.Context, p RobustParams) (reconcile.Plan, int, er
 	if err != nil {
 		return reconcile.Plan{}, 0, &robustHardError{stage: "scan", err: err}
 	}
-	scans, err := fs.ScanTreesWithMatcher(ctx, local, remote, manifest, p.Policy, scanProgressLogger(p.Logger), matcher)
+	scanManifest, rehashed := p.Rehash.scanView(manifest)
+	scans, err := fs.ScanTreesWithMatcher(ctx, local, remote, scanManifest, p.Policy, scanProgressLogger(p.Logger), matcher)
 	if err != nil {
 		return reconcile.Plan{}, 0, &robustHardError{stage: "scan", err: err}
 	}
+	p.Rehash.done(rehashed)
 	logScanIssues(p.Logger, "local", scans.Local.Issues)
 	logScanIssues(p.Logger, "remote", scans.Remote.Issues)
 
@@ -267,6 +272,7 @@ func RunRobustOnce(ctx context.Context, p RobustParams) (reconcile.Plan, int, er
 	// committed to the manifest below before we report failure.
 	results, runErr := execute.RunActions(ctx, p.Workers, state, execActions)
 	p.recordDeletes(results, approved)
+	p.Rehash.addFailed(results)
 
 	upserts, deletes, failures := collectManifestUpdates(results, p.Logger)
 
@@ -443,9 +449,10 @@ func RunRobustScoped(ctx context.Context, p RobustParams, relPaths map[string]st
 			scopedManifest[k] = v
 		}
 	}
-	remoteManifest := db.RemoteStatView(scopedManifest)
+	scanManifest, rehashed := p.Rehash.scanView(scopedManifest)
+	remoteManifest := db.RemoteStatView(scanManifest)
 
-	localScan, err := local.ScanPaths(relPaths, scopedManifest, p.Policy, true, matcher)
+	localScan, err := local.ScanPaths(relPaths, scanManifest, p.Policy, true, matcher)
 	if err != nil {
 		return reconcile.Plan{}, 0, err
 	}
@@ -455,7 +462,7 @@ func RunRobustScoped(ctx context.Context, p RobustParams, relPaths map[string]st
 	}
 	for _, st := range subtrees {
 		if st.local {
-			sub, err := local.Scan(ctx, st.rel, scopedManifest, true, matcher, p.Policy, nil)
+			sub, err := local.Scan(ctx, st.rel, scanManifest, true, matcher, p.Policy, nil)
 			if err != nil {
 				return reconcile.Plan{}, 0, &robustHardError{stage: "scan", err: err}
 			}
@@ -469,6 +476,7 @@ func RunRobustScoped(ctx context.Context, p RobustParams, relPaths map[string]st
 			mergeScanResult(&remoteScan, sub)
 		}
 	}
+	p.Rehash.done(rehashed)
 	// A batch path that couldn't be stat'd on one side (e.g. an ancestor
 	// lost search permission) is unknown on that side - and so is
 	// everything beneath it. Mark it as a skipped DIRECTORY, not just an
@@ -531,6 +539,7 @@ func RunRobustScoped(ctx context.Context, p RobustParams, relPaths map[string]st
 	state := execute.SyncState{LocalRoot: p.LocalRoot, RemoteRoot: p.RemoteRoot, LocalTree: local, RemoteTree: remote, LocalFiles: localScan.Files, RemoteFiles: remoteScan.Files, Trash: p.Trash}
 	results, runErr := execute.RunActions(ctx, p.Workers, state, execActions)
 	p.recordDeletes(results, approved)
+	p.Rehash.addFailed(results)
 	scopedActionsDone()
 	upserts, deletes, failures := collectManifestUpdates(results, p.Logger)
 

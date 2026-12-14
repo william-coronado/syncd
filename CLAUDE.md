@@ -79,8 +79,13 @@ state store.
 all cycles (no overlap). Local fsnotify batches → **scoped** `RunRobustScoped`
 (stat/hash only the changed paths — no full-tree walk, the SMB speedup; a
 path that is a directory on either side is expanded to just that subtree, so
-directory renames and recursive deletes propagate in one cycle). Editing
-`.syncdignore` rebuilds the watcher with the new rules and rescans.
+directory renames and recursive deletes propagate in one cycle) — **except
+at startup**: while the pair has no baseline (empty manifest at startup, and
+no whole-tree cycle has succeeded yet), a local batch runs a full
+`RunRobustOnce` instead, giving up the scoped speedup until then, because a
+scoped cycle would record a partial baseline and make every later cycle
+skip `--first-sync` for the rest of the tree. Editing `.syncdignore`
+rebuilds the watcher with the new rules and rescans.
 `--remote-poll` and `--deep-scan` tickers → full `RunRobustOnce`. Each cycle
 re-checks the canary and skips (does not exit) if the mount vanished. Clean
 shutdown on ctx cancel / SIGINT / SIGTERM. Batches are debounced but capped
@@ -90,7 +95,20 @@ at 10× the debounce window so sustained activity still flushes.
 upload/download/delete re-stats its destination and defers
 (`ErrDestinationChanged`, no manifest update) unless it is exactly what the
 scan saw. Keep this — it is what stops a slow SMB cycle from clobbering an
-edit made mid-cycle.
+edit made mid-cycle. The fast executor does the same when given the scan
+(`execute.RunFastTasksChecked` with a `FastScan`, which `sync` always
+passes): a deferred task is reported as an error after the others finish,
+and two-way keeps the previous baseline for its paths.
+
+**Verified copies** (`fs.CopyVerified`): robust uploads, downloads and
+both conflict copies hash the bytes as they stream into the staging file
+and publish only if they are the scanned size and hash; otherwise the staged
+copy is discarded (`fs.ErrSourceChanged`, a failed action, no manifest
+update) and the next cycle rescans. Keep it — a manifest row must describe
+the bytes actually published, or a later revert reads as "unchanged". The
+watch daemon's `app.RehashSet` makes the next cycle that scans such a path
+hash it afresh, since an edit that kept size and mtime would otherwise hit
+the `HashIfChanged` cache.
 
 **Manifest remote stat**: `file_manifest.remote_size/remote_mtime` (NULL =
 same as local) key the remote side's `HashIfChanged` cache; scanners get the
@@ -113,8 +131,13 @@ remote view via `db.RemoteStatView`.
 - **Data-loss guard**: `mirror`/`update` and `--hash` require the **source** to
   exist (`app.prepareRoots`); only the destination is auto-created. `two-way`
   may create both. Never let an auto-created empty source drive deletions
-  (mirror would wipe the destination). There's a regression test for this —
-  keep it.
+  (mirror would wipe the destination). Once a job has a baseline (two-way
+  `job_state`, or `--hash` file/dir manifest rows) **both** roots must exist
+  (`app.hasPriorSyncState`): a vanished root recreated empty would read as
+  "everything deleted here" and delete the other side; with a baseline
+  `createRoots` creates nothing. Every `sync` also refuses a root on a mount
+  point with nothing mounted (`app.requireMounted`, the check `init` uses).
+  There are regression tests for each — keep them.
 - **Delete limit** (`reconcile.DeleteLimit`, `--max-delete`, default `50%`):
   enforced for unattended runs only — `watch` cycles and `sync --yes` — and
   always *before* anything is executed or the manifest is touched, so a

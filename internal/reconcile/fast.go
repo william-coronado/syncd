@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"cmp"
 	"sort"
 
 	"syncd/internal/db"
@@ -49,6 +50,11 @@ type FastTask struct {
 type FastResult struct {
 	Tasks    []FastTask
 	NewState map[string]db.JobFileState
+	// Unresolved lists, sorted, the two-way paths changed on both sides
+	// with the same modification time and different sizes (WIL-11). They
+	// get no task and no baseline - size+mtime cannot pick a winner - and
+	// the caller must report them rather than call the run clean.
+	Unresolved []string
 }
 
 type fastSignature struct {
@@ -56,14 +62,136 @@ type fastSignature struct {
 	Mtime int64
 }
 
+// fastGetSig buckets move-detection candidates by size plus whole seconds.
+// It is only the coarse key: matchMove then requires the same time at the
+// trees' shared precision, so files in the same second are told apart.
 func fastGetSig(s db.JobFileState) fastSignature {
 	return fastSignature{Size: s.Size, Mtime: s.Mtime}
+}
+
+// matchMove returns the one vanished path (from missing, keyed by
+// fastGetSig, states in prev) that state can be a rename of: the same size
+// and the same time at precision g (compareMtime; a rename keeps the
+// mtime). None or several matching - ambiguous - is no match, and both
+// sides fall through to copy+delete, which is always correct; picking one
+// arbitrarily could move the wrong file (review of #17: the whole-second
+// key alone took a new file for a vanished one that merely shared its size
+// and second).
+func matchMove(missing map[fastSignature][]string, prev map[string]db.JobFileState, state db.JobFileState, g int64) (string, bool) {
+	found := ""
+	for _, cand := range missing[fastGetSig(state)] {
+		if sameFastState(prev[cand], state, g) {
+			if found != "" {
+				return "", false
+			}
+			found = cand
+		}
+	}
+	return found, found != ""
+}
+
+// dropCandidate removes path from missing once a move has claimed it.
+func dropCandidate(missing map[fastSignature][]string, sig fastSignature, path string) {
+	list := missing[sig]
+	for i, p := range list {
+		if p == path {
+			missing[sig] = append(list[:i:i], list[i+1:]...)
+			return
+		}
+	}
+}
+
+// sameFastState reports whether a and b have the same size and the same
+// modification time to within precision g (compareMtime).
+func sameFastState(a, b db.JobFileState, g int64) bool {
+	return a.Size == b.Size && compareMtime(a, b, g) == 0
+}
+
+// compareMtime orders two modification times (-1, 0, +1), treating times
+// less than g nanoseconds apart as equal (WIL-8). Whole seconds lost
+// sub-second edits: an older source and a destination edited 800 ms later
+// looked equally old. Full nanoseconds would see every copy as changed,
+// since a copy keeps the source's mtime only to the destination
+// filesystem's precision - 100 ns on SMB/NTFS, 10 ms on exFAT, whole
+// seconds on HFS+, two seconds on FAT, rounded down or up. g is that
+// precision for the pair of trees being compared (comparePrecision), and a
+// tolerance rather than a floor, so a time rounded up still matches.
+//
+// Whole seconds decide first when they are further apart than any
+// precision; Nsec is the sub-second part on its own, so this never depends
+// on time.UnixNano(), which cannot represent times outside roughly
+// 1678-2262. A state without a sub-second part (a job_state row an older
+// syncd wrote) is compared at whole seconds, as syncd always did.
+func compareMtime(a, b db.JobFileState, g int64) int {
+	if !a.HasNsec || !b.HasNsec {
+		return cmp.Compare(a.Mtime, b.Mtime)
+	}
+	if ds := a.Mtime - b.Mtime; ds > 2 || ds < -2 {
+		return cmp.Compare(a.Mtime, b.Mtime)
+	}
+	d := (a.Mtime-b.Mtime)*1_000_000_000 + (a.Nsec - b.Nsec)
+	if d > -g && d < g {
+		return 0
+	}
+	return cmp.Compare(d, 0)
+}
+
+// fatPrecision is the coarsest timestamp precision considered: FAT's two
+// seconds.
+const fatPrecision = 2_000_000_000
+
+// treePrecision is the timestamp precision files shows: the finest one any
+// of its times carries, from 1 ns up to FAT's 2 s. A single time cannot
+// tell a precise filesystem from a coarse one - on a nanosecond filesystem
+// a time may still happen to end in zeros, or have been set to a round
+// value by an extractor - but one tree read as a whole can: a nanosecond
+// filesystem shows nanoseconds on practically every file it wrote, while a
+// coarse one never does. A tree with no sub-second information reads as
+// 1 ns; its times are compared at whole seconds anyway.
+func treePrecision(files map[string]db.JobFileState) int64 {
+	p, seen := int64(fatPrecision), false
+	for _, s := range files {
+		if !s.HasNsec {
+			continue
+		}
+		seen = true
+		if p = min(p, timePrecision(s)); p == 1 {
+			break
+		}
+	}
+	if !seen {
+		return 1
+	}
+	return p
+}
+
+// timePrecision is the coarsest precision s's time is consistent with:
+// the largest power of ten up to a second that divides its nanoseconds, or
+// two seconds for an even whole second.
+func timePrecision(s db.JobFileState) int64 {
+	if s.Nsec == 0 {
+		if s.Mtime%2 == 0 {
+			return fatPrecision
+		}
+		return 1_000_000_000
+	}
+	g := int64(1)
+	for g < 1_000_000_000 && s.Nsec%(g*10) == 0 {
+		g *= 10
+	}
+	return g
+}
+
+// comparePrecision is the precision two trees can be compared at: the
+// coarser of the two. A time copied from one to the other keeps only that.
+func comparePrecision(left, right map[string]db.JobFileState) int64 {
+	return max(treePrecision(left), treePrecision(right))
 }
 
 // FastCompare analyzes the state of both folders and returns a list of
 // required sync tasks. This is a direct port of file_sync_util's
 // internal/sync.Compare, with FileState{Size,ModTime} swapped for
-// db.JobFileState{Size,Mtime} (mtime as unix seconds). prev is the previous
+// db.JobFileState{Size,Mtime,Nsec} (times compared by compareMtime). prev is the previous
 // two-way state and is only consulted in FastTwoWay mode.
 //
 // skipped identifies paths this run's scan could not read (a symlink, an
@@ -75,8 +203,12 @@ func fastGetSig(s db.JobFileState) fastSignature {
 // this parameter exists to close - a skipped counterpart used to look
 // "deleted" and drive a real delete on the other side).
 func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, skipped SkipSet) FastResult {
+	var unresolved []string
 	var tasks []FastTask
 	newState := make(map[string]db.JobFileState)
+	// One precision for every comparison in this run, cross-side or
+	// against prev (whose states came from these same two trees).
+	g := comparePrecision(left, right)
 
 	if mode == FastMirror {
 		for relPath, lState := range left {
@@ -87,7 +219,7 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			rState, rExists := right[relPath]
 			if !rExists {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
-			} else if lState.Size != rState.Size || lState.Mtime != rState.Mtime {
+			} else if !sameFastState(lState, rState, g) {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
 			}
 		}
@@ -112,7 +244,9 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			// different sizes still copy (the source is not older, and the
 			// two plainly differ).
 			rState, rExists := right[relPath]
-			if !rExists || lState.Mtime > rState.Mtime || (lState.Mtime == rState.Mtime && lState.Size != rState.Size) {
+			if !rExists {
+				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
+			} else if c := compareMtime(lState, rState, g); c > 0 || (c == 0 && lState.Size != rState.Size) {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: relPath, Size: lState.Size})
 			}
 		}
@@ -125,28 +259,20 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			}
 		}
 	} else if mode == FastTwoWay {
-		// Build signature -> path lookups for files that vanished from each
-		// side since prev, so a "new" path elsewhere can be matched back to
-		// where it came from (a rename/move). Signatures are {Size,Mtime}
-		// only, so two vanished files can collide on the same signature; a
-		// collision must not let either be picked arbitrarily (that risks
-		// emitting a move to the wrong destination, which is data loss). If
-		// a signature collides, drop it from the map entirely so the later
-		// lookup simply misses and both paths safely fall through to the
-		// slower-but-always-correct copy/delete path.
-		leftMissingSigs := make(map[fastSignature]string)
-		leftMissingCollided := make(map[fastSignature]bool)
-		rightMissingSigs := make(map[fastSignature]string)
-		rightMissingCollided := make(map[fastSignature]bool)
+		// Collect, per side, the files that vanished since prev, bucketed by
+		// size + whole seconds, so a "new" path elsewhere can be matched back
+		// to where it came from (a rename/move). matchMove picks a candidate
+		// only if exactly one in the bucket has the same time at the trees'
+		// shared precision; an ambiguous match must never be resolved
+		// arbitrarily (a move to the wrong destination is data loss), so
+		// both paths then fall through to the slower-but-always-correct
+		// copy/delete path.
+		leftMissing := make(map[fastSignature][]string)
+		rightMissing := make(map[fastSignature][]string)
 
-		// Iterate prev via a sorted slice, not a bare map. This loop has no
-		// order-dependent side effect today - collision handling is symmetric
-		// (see leftMissingCollided/rightMissingCollided below), so any visit
-		// order converges on the same leftMissingSigs/rightMissingSigs - but
-		// sorting costs nothing at these sizes and matches the determinism
-		// this whole function is documented to guarantee (see the allPaths
-		// sort a few lines below), rather than leaving that reasoning
-		// unstated (docs/follow-ups.md #2).
+		// Iterate prev via a sorted slice, not a bare map, so each bucket's
+		// order - and so FastCompare's output - is deterministic
+		// (docs/follow-ups.md #2).
 		prevPaths := make([]string, 0, len(prev))
 		for p := range prev {
 			prevPaths = append(prevPaths, p)
@@ -165,24 +291,10 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			}
 			sig := fastGetSig(state)
 			if _, ok := left[path]; !ok {
-				if leftMissingCollided[sig] {
-					// already known to collide; nothing to do
-				} else if _, exists := leftMissingSigs[sig]; exists {
-					delete(leftMissingSigs, sig)
-					leftMissingCollided[sig] = true
-				} else {
-					leftMissingSigs[sig] = path
-				}
+				leftMissing[sig] = append(leftMissing[sig], path)
 			}
 			if _, ok := right[path]; !ok {
-				if rightMissingCollided[sig] {
-					// already known to collide; nothing to do
-				} else if _, exists := rightMissingSigs[sig]; exists {
-					delete(rightMissingSigs, sig)
-					rightMissingCollided[sig] = true
-				} else {
-					rightMissingSigs[sig] = path
-				}
+				rightMissing[sig] = append(rightMissing[sig], path)
 			}
 		}
 
@@ -228,7 +340,7 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			rState, rOk := right[p]
 
 			if lOk && !rOk {
-				if oldPath, ok := leftMissingSigs[fastGetSig(lState)]; ok {
+				if oldPath, ok := matchMove(leftMissing, prev, lState, g); ok {
 					// MoveR renames right's oldPath to p, so oldPath must
 					// still actually be there to rename. If right has
 					// independently deleted or renamed it elsewhere since
@@ -240,19 +352,19 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 					if _, oldExistsOnRight := right[oldPath]; oldExistsOnRight {
 						tasks = append(tasks, FastTask{Type: MoveR, RelPath: p, OldRelPath: oldPath})
 						newState[p] = lState
-						delete(leftMissingSigs, fastGetSig(lState))
+						dropCandidate(leftMissing, fastGetSig(lState), oldPath)
 						processedMoves[oldPath] = true
 						processedMoves[p] = true
 					}
 				}
 			} else if rOk && !lOk {
-				if oldPath, ok := rightMissingSigs[fastGetSig(rState)]; ok {
+				if oldPath, ok := matchMove(rightMissing, prev, rState, g); ok {
 					// Symmetric guard for MoveL: oldPath must still exist on
 					// left to rename from.
 					if _, oldExistsOnLeft := left[oldPath]; oldExistsOnLeft {
 						tasks = append(tasks, FastTask{Type: MoveL, RelPath: p, OldRelPath: oldPath})
 						newState[p] = rState
-						delete(rightMissingSigs, fastGetSig(rState))
+						dropCandidate(rightMissing, fastGetSig(rState), oldPath)
 						processedMoves[oldPath] = true
 						processedMoves[p] = true
 					}
@@ -281,18 +393,18 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 			rState, rOk := right[p]
 			prevState, prevOk := prev[p]
 
-			lChanged := lOk && (!prevOk || fastGetSig(lState) != fastGetSig(prevState))
-			rChanged := rOk && (!prevOk || fastGetSig(rState) != fastGetSig(prevState))
+			lChanged := lOk && (!prevOk || !sameFastState(lState, prevState, g))
+			rChanged := rOk && (!prevOk || !sameFastState(rState, prevState, g))
 			lDeleted := !lOk && prevOk
 			rDeleted := !rOk && prevOk
 
 			if lChanged && rChanged {
 				// Conflict: newer wins, and the older side's edit is kept
 				// as a conflict copy instead of being overwritten.
-				if lState.Mtime > rState.Mtime {
+				if c := compareMtime(lState, rState, g); c > 0 {
 					tasks = append(tasks, FastTask{Type: ConflictL2R, RelPath: p, Size: lState.Size})
 					newState[p] = lState
-				} else if rState.Mtime > lState.Mtime {
+				} else if c < 0 {
 					tasks = append(tasks, FastTask{Type: ConflictR2L, RelPath: p, Size: rState.Size})
 					newState[p] = rState
 				} else if lState.Size == rState.Size {
@@ -300,6 +412,8 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 					// reads content, so this is the closest it can get to
 					// "actually identical" - safe to baseline.
 					newState[p] = lState
+				} else {
+					unresolved = append(unresolved, p)
 				}
 				// Equal mtime, different size: both sides genuinely changed
 				// and there is no size+mtime-only signal to break the tie -
@@ -313,7 +427,8 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 				// newState means next run's prev has no entry for it either,
 				// so this same ambiguous conflict re-surfaces (still as no
 				// task) every run until the user resolves it manually,
-				// rather than ever being silently resolved wrong.
+				// rather than ever being silently resolved wrong. It is
+				// listed in Unresolved so the run reports it (WIL-11).
 			} else if lChanged {
 				tasks = append(tasks, FastTask{Type: CopyL2R, RelPath: p, Size: lState.Size})
 				newState[p] = lState
@@ -330,5 +445,5 @@ func FastCompare(mode FastMode, left, right, prev map[string]db.JobFileState, sk
 		}
 	}
 
-	return FastResult{Tasks: tasks, NewState: newState}
+	return FastResult{Tasks: tasks, NewState: newState, Unresolved: unresolved}
 }

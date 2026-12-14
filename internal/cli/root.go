@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
+
+	"syncd/internal/app"
 )
 
 var rootCmd = &cobra.Command{
@@ -27,6 +30,22 @@ var rootCmd = &cobra.Command{
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		os.Exit(exitCode(err))
+	}
+}
+
+// exitUnresolvedConflicts is the exit status of a sync that completed but
+// left two-way conflicts it could not resolve (WIL-11), so scripts can
+// tell it from a failure (1).
+const exitUnresolvedConflicts = 3
+
+func exitCode(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, app.ErrUnresolvedConflicts):
+		return exitUnresolvedConflicts
+	default:
+		return 1
 	}
 }

@@ -52,7 +52,9 @@ var syncCmd = &cobra.Command{
 Either pass --left and --right for a one-off job, or omit them to run every
 job listed in the config file (~/.syncd.yaml by default, or --config); use
 --job to run just one named job from that file. Pass --hash to use the
-robust, hash-based engine instead of the fast reconciler for this run.`,
+robust, hash-based engine instead of the fast reconciler for this run;
+it reconciles both ways, so it runs two-way jobs only (a standalone
+--hash with no --mode means two-way; a mirror or update job is refused).`,
 	RunE: runSyncCmd,
 }
 
@@ -62,7 +64,7 @@ func init() {
 	syncCmd.Flags().StringVar(&syncRight, "right", "", "Right folder path (one-off job; requires --left)")
 	syncCmd.Flags().StringVar(&syncJobName, "job", "", "Run only this named job from the config file")
 	syncCmd.Flags().StringVar(&syncCfgFile, "config", "", "Config file (default $HOME/.syncd.yaml)")
-	syncCmd.Flags().BoolVar(&syncUseHash, "hash", false, "Use the robust hash-based engine instead of the fast size+mtime reconciler")
+	syncCmd.Flags().BoolVar(&syncUseHash, "hash", false, "Use the robust hash-based engine instead of the fast size+mtime reconciler (two-way only; implies --mode two-way for --left/--right)")
 	syncCmd.Flags().BoolVar(&syncAssume, "yes", false, "Skip the interactive confirmation prompt")
 	syncCmd.Flags().BoolVar(&syncDryRun, "dry-run", false, "Print the sync summary and exit without changing anything or persisting job state (does not require --yes). Still takes the per-job lock and opens the state database.")
 	syncCmd.Flags().StringVar(&syncMaxDelete, "max-delete", reconcile.DefaultDeleteLimit, maxDeleteUsage+"; applies with --yes (the confirm prompt is the gate otherwise)")
@@ -76,6 +78,11 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 	jobs, err := resolveSyncJobs()
 	if err != nil {
 		return err
+	}
+	if syncUseHash {
+		if err := applyHashMode(jobs, syncLeft != "", cmd.Flags().Changed("mode")); err != nil {
+			return err
+		}
 	}
 
 	// Fast-mode jobs all share one jobs.db: its job_state table is already
@@ -131,6 +138,36 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 	})
 }
 
+// applyHashMode fits jobs to --hash (WIL-10). The hash engine always
+// reconciles both ways, so it is valid only for two-way jobs: a standalone
+// ad-hoc --hash with no --mode means two-way (what it always did), while an
+// explicit one-way --mode, or any one-way job in a batch, is refused before
+// any job runs - rather than silently syncing the wrong direction.
+func applyHashMode(jobs []SyncJob, adHoc, modeExplicit bool) error {
+	if adHoc {
+		if !modeExplicit {
+			for i := range jobs {
+				jobs[i].Mode = string(reconcile.FastTwoWay)
+			}
+			return nil
+		}
+		if mode := jobs[0].Mode; mode != string(reconcile.FastTwoWay) {
+			return fmt.Errorf("--hash runs a two-way reconciliation and cannot honor --mode %s; use --mode two-way, or drop --hash for a one-way sync", mode)
+		}
+		return nil
+	}
+	var oneWay []string
+	for _, job := range jobs {
+		if job.Mode != string(reconcile.FastTwoWay) {
+			oneWay = append(oneWay, fmt.Sprintf("%s (%s)", job.Name, job.Mode))
+		}
+	}
+	if len(oneWay) > 0 {
+		return fmt.Errorf("--hash runs a two-way reconciliation and cannot honor a one-way mode: %s; use mode two-way, or drop --hash for a one-way sync", strings.Join(oneWay, ", "))
+	}
+	return nil
+}
+
 // syncRunOptions bundles the flags that apply uniformly across every job in
 // one `syncd sync` invocation (as opposed to SyncJob, which is per-job
 // data), so runSyncJobs/runSyncJob don't need to read cli package globals
@@ -155,7 +192,7 @@ type syncRunOptions struct {
 // may legitimately run concurrently (e.g. from a cron overlap or a second
 // invocation).
 func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) error {
-	var failures int
+	var failures, unresolved int
 	for _, job := range jobs {
 		pterm.DefaultSection.Println("sync job: " + job.Name)
 
@@ -163,6 +200,9 @@ func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) erro
 		switch {
 		case errors.Is(runErr, app.ErrAborted):
 			pterm.Warning.Printf("sync job %q aborted by user\n", job.Name)
+		case errors.Is(runErr, app.ErrUnresolvedConflicts):
+			unresolved++
+			pterm.Warning.Printf("sync job %q complete, with unresolved conflicts: %v\n", job.Name, runErr)
 		case runErr != nil:
 			failures++
 			pterm.Error.Printf("sync job %q failed: %v\n", job.Name, runErr)
@@ -173,6 +213,9 @@ func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) erro
 
 	if failures > 0 {
 		return fmt.Errorf("%d of %d sync job(s) failed", failures, len(jobs))
+	}
+	if unresolved > 0 {
+		return fmt.Errorf("%w in %d of %d sync job(s); see the paths listed above", app.ErrUnresolvedConflicts, unresolved, len(jobs))
 	}
 	return nil
 }
@@ -212,6 +255,15 @@ func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions) error {
 		return fmt.Errorf("job %q: another sync is already running for this job: %w", job.Name, err)
 	}
 	defer release()
+
+	// Under the pair lock, so no other run on these roots moves state
+	// while this one decides which key to use.
+	if job.adHoc {
+		stateKey, err = adoptAdHocState(ctx, stateKey, ropts)
+		if err != nil {
+			return fmt.Errorf("job %q: adopt state from an older spelling of its roots: %w", job.Name, err)
+		}
+	}
 
 	// execute.RunActions (the --hash/robust path) has no ProgressSink
 	// parameter, so a bar started here would never see AddBytes and would
@@ -262,7 +314,7 @@ func resolveSyncJobs() ([]SyncJob, error) {
 		if syncLeft == "" || syncRight == "" {
 			return nil, errors.New("--left and --right must be given together")
 		}
-		return []SyncJob{{Name: adHocJobName(syncLeft, syncRight), Left: syncLeft, Right: syncRight, Mode: syncMode}}, nil
+		return []SyncJob{{Name: adHocJobName(syncLeft, syncRight), Left: syncLeft, Right: syncRight, Mode: syncMode, adHoc: true}}, nil
 	}
 
 	cfg, err := loadSyncConfig(syncCfgFile)
@@ -271,6 +323,11 @@ func resolveSyncJobs() ([]SyncJob, error) {
 	}
 	if len(cfg.Jobs) == 0 {
 		return nil, errors.New("no jobs found in config or command line arguments; use --left/--right or a config file (~/.syncd.yaml)")
+	}
+	for _, j := range cfg.Jobs {
+		if isAdHocJobName(j.Name) {
+			return nil, fmt.Errorf("job %q: names of the form cli-<12 hex digits> are reserved for --left/--right runs, whose saved state is keyed by them; rename the job", j.Name)
+		}
 	}
 
 	if syncJobName == "" {
@@ -289,9 +346,40 @@ func resolveSyncJobs() ([]SyncJob, error) {
 // update ignore Name entirely, but two-way persists state keyed by it in
 // job_state - a constant name would let two different ad-hoc two-way pairs
 // collide on the same row and corrupt each other's state.
+//
+// The pair is hashed in its absolute, cleaned form (WIL-12): hashed as
+// typed, `--left left` and `--left $PWD/left/` were different jobs, so a
+// run under the second spelling had no baseline and undid a deletion made
+// since the first. State an older binary saved under a typed spelling is
+// adopted by adoptAdHocState.
 func adHocJobName(left, right string) string {
-	sum := sha256.Sum256([]byte(left + "\x00" + right))
+	sum := sha256.Sum256([]byte(canonicalRoot(left) + "\x00" + canonicalRoot(right)))
 	return "cli-" + hex.EncodeToString(sum[:6])
+}
+
+// isAdHocJobName reports whether name has the shape adHocJobName produces.
+// Config jobs may not use it: the name is the job part of the state key, so
+// such a job could share - and overwrite - an ad-hoc run's baseline.
+func isAdHocJobName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "cli-")
+	if !ok || len(rest) != 12 {
+		return false
+	}
+	for _, c := range rest {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalRoot is root made absolute and cleaned; just cleaned if the
+// working directory cannot be read (jobStateKey then reports that).
+func canonicalRoot(root string) string {
+	if abs, err := filepath.Abs(root); err == nil {
+		return abs
+	}
+	return filepath.Clean(root)
 }
 
 // jobStateKey derives a job's persisted-state identity from its display
