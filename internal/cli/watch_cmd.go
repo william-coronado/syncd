@@ -76,18 +76,20 @@ const (
 // watchCmd is the always-on daemon path of the merged tool: `syncd watch`.
 // It combines an fsnotify watcher for near-instant local-change propagation
 // with periodic full remote polls (catches writes made by other machines on
-// the same remote) and a periodic full deep scan (catches new empty
-// directories and recursively-deleted local directories, which the
-// fsnotify-driven scoped reconcile can't see - see internal/watch/loop.go).
+// the same remote) and a periodic full deep scan that rehashes everything
+// (catches content changes that kept size and mtime) - see
+// internal/watch/loop.go.
 var watchCmd = &cobra.Command{
 	Use:   "watch",
 	Short: "Run the always-on watch daemon (local events + remote poll + deep scan)",
 	Long: `Run syncd as an always-on daemon: local filesystem changes under --local are
-reconciled to --remote almost immediately via an fsnotify watcher, a full
-remote poll runs every --remote-poll to catch changes made directly on the
-remote by another machine, and a full deep scan runs every --deep-scan as a
-safety net (it is the only pass that picks up newly created empty
-directories and directories deleted recursively on the local side).
+reconciled to --remote almost immediately via an fsnotify watcher (a changed
+directory - created, renamed or deleted recursively - is reconciled as a
+whole subtree, files and directories), a whole-tree remote poll runs every
+--remote-poll to catch changes made directly on the remote by another
+machine (and empty directories created outside any watched batch), and a
+deep scan that rehashes every file runs every --deep-scan as a safety net
+for edits that kept size and mtime.
 
 Run 'syncd init --local ... --remote ...' first to bootstrap the roots and
 the remote canary file.`,

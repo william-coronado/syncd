@@ -97,7 +97,8 @@ Flags:
   Two-way only: see "The `--hash` bridge" below
 - `--yes` — skip the interactive confirmation prompt (needed for unattended/
   scripted runs)
-- `--dry-run` — print the summary and exit without changing anything
+- `--dry-run` — print the summary and exit without changing anything; see
+  "Previewing with `--dry-run`" below
 
 - `--json` — print one JSON document describing every job on stdout; see
   "Machine-readable output" below
@@ -275,17 +276,22 @@ syncd watch --local /path/to/local --remote /path/to/mounted/smb
   debounced/coalesced (500ms) and reconciled via a **scoped** reconcile:
   only the changed relative paths are scanned and planned, not the whole
   tree. This is what makes local edits propagate almost instantly even on a
-  large tree.
+  large tree. A changed path that is a directory on either side (a
+  directory created with contents, renamed, or deleted recursively) is
+  expanded to that subtree alone, files and directories both, so the whole
+  move or delete propagates in the same cycle. Until the pair has a
+  baseline, a local batch runs a whole-tree cycle instead (see
+  `--first-sync`).
 - **`--remote-poll`** (default `30s`) — a full, whole-tree reconcile cycle
   (`HashIfChanged` policy) against both sides. This is the only way to catch
   writes made directly on the remote by another machine, since a network
   mount generally can't be watched by fsnotify.
-- **`--deep-scan`** (default `1h`) — the same full, whole-tree reconcile,
-  run periodically as a safety net. It is the *only* trigger that picks up
-  newly created empty directories and directories that were deleted
-  recursively on the local side — the fsnotify-driven scoped reconcile only
-  sees the top-level path for those and can't walk into what's already
-  gone. Do not disable this in production.
+- **`--deep-scan`** (default `1h`) — a whole-tree reconcile that rehashes
+  every file (`HashAlways`), run periodically as a safety net: it catches
+  a content change that kept size and mtime, and anything the watcher
+  missed. Empty directories created outside a watched batch's subtree are
+  picked up by the next whole-tree cycle, the remote poll or the deep
+  scan, whichever comes first.
 
 All three triggers are serialized so cycles never overlap, and each cycle
 re-checks the remote canary file first; if the canary is missing (e.g. the
@@ -539,8 +545,12 @@ the wrong share behind the mount point, looks like.
 
 ## Conflict strategy
 
-When both sides changed since the last manifest record and their content
-differs (robust/hash-based engine only):
+A **conflict** is a file changed on both sides since the last baseline.
+The two engines resolve it differently; neither loses an edit.
+
+**Robust engine** (`watch`, `sync --hash`): content is compared by hash,
+so identical edits are not a conflict at all. A real conflict keeps both
+versions, whatever their mtimes:
 
 1. Rename the local file to `*_conflict_YYYYMMDD_HHMMSS.ext` (truncating the
    basename if needed to stay under filesystem name-length limits).
@@ -548,41 +558,90 @@ differs (robust/hash-based engine only):
 3. Upload the local conflict copy to the remote conflict path.
 4. Update the manifest for both the canonical and the conflict paths.
 
-The fast reconciler's `two-way` mode instead applies "newer mtime wins" when
-both sides changed the same file since the last run; the older version is
-kept beside it as a `_conflict_<timestamp>` copy first.
+On a pair's **first** watch cycle there is no baseline, so a file present
+on both sides with different content is resolved by `--first-sync` instead
+(see "`syncd watch`").
 
-When both sides changed and the modification times are **equal** but the
-sizes differ, size+mtime cannot tell which edit is newer, so the fast
-reconciler leaves both files untouched and records no baseline for them.
-The run lists every one of them under `UNRESOLVED` - in the confirm
-prompt, the `--dry-run` summary, and the output of `--yes` and batch runs -
-and exits with status **3** (other failures exit
-1) after completing its other work. They are reported on every run until you
-resolve them: keep the version you want on both sides, or run with `--hash`,
-which compares content and keeps both versions as a conflict copy.
+**Fast `two-way`** (`sync` without `--hash`): content is never read, so
+the newer mtime wins, and the loser is **kept**: before the winner is
+copied over it, the losing file is renamed to `name_conflict_<timestamp>.ext`
+on its own side (the next two-way run copies it across like any new file).
+The summary lists these as "both changed, left newer: copy left -> right,
+right's version kept as a conflict copy" (and the reverse);
+`conflict_left_wins`/`conflict_right_wins` in `--json`. Mtimes are compared to the precision both filesystems can
+hold (100 ns on SMB/NTFS, 10 ms on exFAT, whole seconds on HFS+, 2 s on FAT),
+so a copy whose time was rounded is not mistaken for an edit. Ties:
+
+- **Equal mtimes and equal sizes**: treated as the same file. Nothing is
+  copied and the baseline is updated. (A same-size, same-mtime edit is
+  invisible to the fast engine; `--hash` or `verify` will see it.)
+- **Equal mtimes, different sizes**: size+mtime cannot tell which edit is
+  newer, so the fast reconciler leaves both files untouched and records no
+  baseline for them. The run lists every one of them under `UNRESOLVED` -
+  in the confirm prompt, the `--dry-run` summary, and the output of `--yes`
+  and batch runs - and exits with status **3** (other failures exit 1)
+  after completing its other work. They are reported on every run until you
+  resolve them: keep the version you want on both sides, or run with
+  `--hash`, which compares content and keeps both versions as a conflict
+  copy.
+
+`mirror` and `update` have no conflicts: `mirror` makes the destination
+match the source, and `update` never overwrites a newer destination.
 
 ## Directory sync
 
-File reconciliation drives directory handling; there's no separate directory
-entry in the manifest. After file actions run each robust-engine cycle:
+**Robust engine** (`watch`, `sync --hash`). Directories have their own
+baseline, the `dir_manifest` table beside the file manifest: every directory
+present on both sides as of the last cycle. Each whole-tree cycle compares
+both trees' directories with it:
 
-- Any directory that exists on one side but not the other is created on the
-  missing side (handles creating an empty folder ahead of adding files to
-  it).
-- A directory is removed, on both sides, only if one of *that cycle's*
-  delete actions just emptied it. A directory that was already empty before
-  the cycle — and that the cycle didn't touch — is always left alone, so
-  intentionally empty folders are never swept away as a side effect.
+- A directory on one side only, **not** in the baseline, is new: it is
+  created on the other side (so an empty folder made ahead of its files
+  syncs).
+- A directory on one side only that **is** in the baseline was deleted on
+  the other side: it is removed here too, but only if it is empty (removal
+  is never recursive; Finder metadata - `.DS_Store` and AppleDouble `._*`
+  files - is cleared first, and a directory still holding other ignored
+  files is kept). The files inside
+  are deleted by their own file actions first, through the trash.
+- A directory on both sides is added to the baseline; one gone from both is
+  dropped from it.
+- A directory that could not be read is left alone that cycle.
 
-`syncd sync` has no dry-run/preview mode at all (for either file or
-directory actions): before mutating anything it shows an interactive
-confirmation summary of the planned file-level actions and waits for
-approval, unless `--yes` is given to skip the prompt; directory create/
-cleanup is never previewed in that summary either way. `syncd watch` has no
-preview step of any kind — whole-tree directory reconciliation there only
-happens on the `--remote-poll` and `--deep-scan` cycles, not on the
-fsnotify-driven scoped reconcile — see "`syncd watch`" above.
+After file deletions, parent directories that a deletion just emptied are
+removed as well; a directory that was already empty is never swept away as
+a side effect.
+
+In `watch`, a scoped cycle applies the same rules to the subtrees in its
+batch (see the fsnotify watcher above); directories elsewhere wait for the
+next whole-tree cycle (remote poll or deep scan).
+
+**Fast engine** (`sync` without `--hash`) has no directory baseline: it
+syncs files, creating parent directories as copies need them, and leaves
+empty directories alone in both directions.
+
+### Previewing with `--dry-run`
+
+`syncd sync --dry-run` prints the same summary the confirm prompt shows,
+then exits without changing either tree or any sync history:
+
+- **Fast jobs**: every planned file action (copies, deletes, moves,
+  conflicts) and any `UNRESOLVED` ties. There are no directory actions to
+  show.
+- **`--hash` jobs**: every planned file action and the directory operations
+  that change a tree (`MKDIR`/`RMDIR` on either side). Baseline-only updates
+  are not shown. Cleanup of directories a deletion would empty is not
+  planned in advance, so it is not shown either.
+
+A dry run does not create a missing root (a missing source fails exactly
+as a real run would). It does take the job's lock and opens its state
+database, creating `~/.local/state/syncd/jobs.db` (fast jobs) or
+`hash-<id>.db` (`--hash`) if it does not exist yet, but it writes no
+baseline to it. With `--json` the plan is printed as JSON (`"dry_run":
+true`). `syncd watch` has no preview (a `sync --hash` dry run on the same
+roots would plan against its own baseline, not the daemon's): `syncd
+status` shows what its cycles did, and `syncd verify` compares the trees
+read-only.
 
 ## Filesystem safety
 
