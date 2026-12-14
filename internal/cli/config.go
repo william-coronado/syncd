@@ -23,6 +23,11 @@ type SyncJob struct {
 	Left  string `mapstructure:"left"`
 	Right string `mapstructure:"right"`
 	Mode  string `mapstructure:"mode"` // two-way, mirror, update
+
+	// adHoc marks the one job built from --left/--right (not the config
+	// file): its state may be adopted from an older spelling of the same
+	// roots (adoptAdHocState).
+	adHoc bool
 }
 
 // initSyncConfig wires viper to read ~/.syncd.yaml (or the file at

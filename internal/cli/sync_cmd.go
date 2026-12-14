@@ -256,6 +256,15 @@ func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions) error {
 	}
 	defer release()
 
+	// Under the pair lock, so no other run on these roots moves state
+	// while this one decides which key to use.
+	if job.adHoc {
+		stateKey, err = adoptAdHocState(ctx, stateKey, ropts)
+		if err != nil {
+			return fmt.Errorf("job %q: adopt state from an older spelling of its roots: %w", job.Name, err)
+		}
+	}
+
 	// execute.RunActions (the --hash/robust path) has no ProgressSink
 	// parameter, so a bar started here would never see AddBytes and would
 	// sit on screen forever without a Done() to stop it. Only build one for
@@ -305,7 +314,7 @@ func resolveSyncJobs() ([]SyncJob, error) {
 		if syncLeft == "" || syncRight == "" {
 			return nil, errors.New("--left and --right must be given together")
 		}
-		return []SyncJob{{Name: adHocJobName(syncLeft, syncRight), Left: syncLeft, Right: syncRight, Mode: syncMode}}, nil
+		return []SyncJob{{Name: adHocJobName(syncLeft, syncRight), Left: syncLeft, Right: syncRight, Mode: syncMode, adHoc: true}}, nil
 	}
 
 	cfg, err := loadSyncConfig(syncCfgFile)
@@ -314,6 +323,11 @@ func resolveSyncJobs() ([]SyncJob, error) {
 	}
 	if len(cfg.Jobs) == 0 {
 		return nil, errors.New("no jobs found in config or command line arguments; use --left/--right or a config file (~/.syncd.yaml)")
+	}
+	for _, j := range cfg.Jobs {
+		if isAdHocJobName(j.Name) {
+			return nil, fmt.Errorf("job %q: names of the form cli-<12 hex digits> are reserved for --left/--right runs, whose saved state is keyed by them; rename the job", j.Name)
+		}
 	}
 
 	if syncJobName == "" {
@@ -332,9 +346,40 @@ func resolveSyncJobs() ([]SyncJob, error) {
 // update ignore Name entirely, but two-way persists state keyed by it in
 // job_state - a constant name would let two different ad-hoc two-way pairs
 // collide on the same row and corrupt each other's state.
+//
+// The pair is hashed in its absolute, cleaned form (WIL-12): hashed as
+// typed, `--left left` and `--left $PWD/left/` were different jobs, so a
+// run under the second spelling had no baseline and undid a deletion made
+// since the first. State an older binary saved under a typed spelling is
+// adopted by adoptAdHocState.
 func adHocJobName(left, right string) string {
-	sum := sha256.Sum256([]byte(left + "\x00" + right))
+	sum := sha256.Sum256([]byte(canonicalRoot(left) + "\x00" + canonicalRoot(right)))
 	return "cli-" + hex.EncodeToString(sum[:6])
+}
+
+// isAdHocJobName reports whether name has the shape adHocJobName produces.
+// Config jobs may not use it: the name is the job part of the state key, so
+// such a job could share - and overwrite - an ad-hoc run's baseline.
+func isAdHocJobName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "cli-")
+	if !ok || len(rest) != 12 {
+		return false
+	}
+	for _, c := range rest {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalRoot is root made absolute and cleaned; just cleaned if the
+// working directory cannot be read (jobStateKey then reports that).
+func canonicalRoot(root string) string {
+	if abs, err := filepath.Abs(root); err == nil {
+		return abs
+	}
+	return filepath.Clean(root)
 }
 
 // jobStateKey derives a job's persisted-state identity from its display
