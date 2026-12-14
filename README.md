@@ -66,6 +66,9 @@ Flags:
 - `--yes` — skip the interactive confirmation prompt (needed for unattended/
   scripted runs)
 - `--dry-run` — print the summary and exit without changing anything
+
+Exit status: 0 on success, 1 on failure, 3 when a `two-way` run completed
+but left unresolved conflicts (see "Conflict strategy").
 - `--max-delete`, `--no-trash`, `--trash-days` — see "Delete safety" below
 
 #### Batch config file (`~/.syncd.yaml`)
@@ -330,8 +333,17 @@ differs (robust/hash-based engine only):
 4. Update the manifest for both the canonical and the conflict paths.
 
 The fast reconciler's `two-way` mode instead applies "newer mtime wins" when
-both sides changed the same file since the last run — no conflict copy is
-created.
+both sides changed the same file since the last run; the older version is
+kept beside it as a `_conflict_<timestamp>` copy first.
+
+When both sides changed and the modification times are **equal** but the
+sizes differ, size+mtime cannot tell which edit is newer, so the fast
+reconciler leaves both files untouched and records no baseline for them.
+The summary (confirm prompt, `--dry-run` and the batch output) lists them
+under `UNRESOLVED`, and the run exits with status **3** (other failures exit
+1) after completing its other work. They are reported on every run until you
+resolve them: keep the version you want on both sides, or run with `--hash`,
+which compares content and keeps both versions as a conflict copy.
 
 ## Directory sync
 
