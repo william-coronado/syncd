@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -52,8 +53,31 @@ func RunFastTasksWithTrash(ctx context.Context, workers int, left, right string,
 	return RunFastTasksInTrees(ctx, workers, l, r, tasks, progress, trash)
 }
 
+// RunFastTasksInTrees runs tasks without re-checking destinations against
+// a scan. Sync runs use RunFastTasksChecked.
 func RunFastTasksInTrees(ctx context.Context, workers int, left, right *fs.Tree, tasks []reconcile.FastTask, progress ProgressSink, trash *fs.Trash) error {
+	_, err := RunFastTasksChecked(ctx, workers, left, right, tasks, nil, progress, trash)
+	return err
+}
 
+// FastScan is what the scan behind a fast plan saw on each side (WIL-6).
+// With it, every task re-checks its destination before changing it: a copy
+// over a file requires that file to be exactly the scanned one (identity,
+// size, full mtime), a copy to a path the scan saw empty publishes only if
+// it is still empty, and a delete or move requires the scanned file. An
+// edit made after the scan - while the confirm prompt waited, or behind a
+// slow transfer queue - then defers that task instead of being overwritten,
+// deleted or moved.
+type FastScan struct {
+	Left, Right map[string]fs.FileEntry
+}
+
+// RunFastTasksChecked is RunFastTasksInTrees, re-checking each task's
+// destination against scan (nil: no checks). A task whose destination
+// changed is not an error: it is skipped and returned in deferred, sorted
+// by path, for the caller to leave out of any baseline it records. Other
+// tasks still run.
+func RunFastTasksChecked(ctx context.Context, workers int, left, right *fs.Tree, tasks []reconcile.FastTask, scan *FastScan, progress ProgressSink, trash *fs.Trash) (deferred []reconcile.FastTask, err error) {
 	if workers < 1 {
 		workers = 1
 	}
@@ -65,6 +89,7 @@ func RunFastTasksInTrees(ctx context.Context, workers int, left, right *fs.Tree,
 		progress.Start(len(tasks))
 	}
 
+	var deferredMu sync.Mutex
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
@@ -75,9 +100,16 @@ func RunFastTasksInTrees(ctx context.Context, workers int, left, right *fs.Tree,
 					errs <- err
 					continue
 				}
-				err := applyFastTask(left, right, task, trash)
+				err := applyFastTaskChecked(left, right, task, trash, scan)
+				bytes := task.Size
+				if errors.Is(err, ErrDestinationChanged) {
+					deferredMu.Lock()
+					deferred = append(deferred, task)
+					deferredMu.Unlock()
+					err, bytes = nil, 0
+				}
 				if err == nil && progress != nil {
-					progress.Advance(task.Size)
+					progress.Advance(bytes)
 				}
 				errs <- err
 			}
@@ -115,39 +147,97 @@ func RunFastTasksInTrees(ctx context.Context, workers int, left, right *fs.Tree,
 		progress.Done()
 	}
 
+	sort.Slice(deferred, func(i, j int) bool { return deferred[i].RelPath < deferred[j].RelPath })
 	if firstErr != nil {
-		return firstErr
+		return deferred, firstErr
 	}
-	return ctx.Err()
+	return deferred, ctx.Err()
 }
 
 func applyFastTask(left, right *fs.Tree, task reconcile.FastTask, trash *fs.Trash) error {
+	return applyFastTaskChecked(left, right, task, trash, nil)
+}
+
+func applyFastTaskChecked(left, right *fs.Tree, task reconcile.FastTask, trash *fs.Trash, scan *FastScan) error {
+	var leftFiles, rightFiles map[string]fs.FileEntry
+	if scan != nil {
+		leftFiles, rightFiles = scan.Left, scan.Right
+		if leftFiles == nil {
+			leftFiles = map[string]fs.FileEntry{}
+		}
+		if rightFiles == nil {
+			rightFiles = map[string]fs.FileEntry{}
+		}
+	}
 	switch task.Type {
 	case reconcile.CopyL2R:
-		return fs.CopyBetween(left, filepath.FromSlash(task.RelPath), right, filepath.FromSlash(task.RelPath))
+		return copyFast(left, right, task.RelPath, rightFiles)
 	case reconcile.CopyR2L:
-		return fs.CopyBetween(right, filepath.FromSlash(task.RelPath), left, filepath.FromSlash(task.RelPath))
+		return copyFast(right, left, task.RelPath, leftFiles)
 	case reconcile.ConflictL2R:
 		return copyPreservingDestination(left, right, task.RelPath)
 	case reconcile.ConflictR2L:
 		return copyPreservingDestination(right, left, task.RelPath)
 	case reconcile.DeleteL:
-		return trash.RemoveFrom(left, task.RelPath, nil)
+		return deleteFast(trash, left, task.RelPath, leftFiles)
 	case reconcile.DeleteR:
-		return trash.RemoveFrom(right, task.RelPath, nil)
+		return deleteFast(trash, right, task.RelPath, rightFiles)
 	case reconcile.MoveL:
-		return moveFastFile(left, task)
+		return moveFastFile(left, task, leftFiles)
 	case reconcile.MoveR:
-		return moveFastFile(right, task)
+		return moveFastFile(right, task, rightFiles)
 	default:
 		return fmt.Errorf("unknown action type %s", task.Type)
 	}
 }
 
+// copyFast copies src/rel over dst/rel. With dstFiles (the destination
+// side's scan; nil: unchecked) the copy publishes into a path the scan saw
+// empty only while it is still empty, and replaces a scanned file only if
+// the entry it displaces is still that file; otherwise it reports
+// ErrDestinationChanged and changes nothing.
+func copyFast(src, dst *fs.Tree, rel string, dstFiles map[string]fs.FileEntry) error {
+	r := filepath.FromSlash(rel)
+	if dstFiles == nil {
+		return fs.CopyBetween(src, r, dst, r)
+	}
+	scanned, present := dstFiles[rel]
+	var check fs.EntryCheck
+	if present {
+		check = checkObserved(scanned)
+	}
+	return asDeferral(fs.CopyChecked(src, r, dst, r, present, check, nil))
+}
+
+// deleteFast removes tree/rel, with files (that side's scan; nil:
+// unchecked) only if it is still the scanned file.
+func deleteFast(trash *fs.Trash, tree *fs.Tree, rel string, files map[string]fs.FileEntry) error {
+	if files == nil {
+		return trash.RemoveFrom(tree, rel, nil)
+	}
+	scanned, ok := files[rel]
+	if !ok {
+		return ErrDestinationChanged
+	}
+	return asDeferral(trash.RemoveFrom(tree, rel, checkObserved(scanned)))
+}
+
+// asDeferral reports an entry that appeared or vanished since the scan as
+// ErrDestinationChanged: the next run plans against what is there now.
+func asDeferral(err error) error {
+	if err != nil && !errors.Is(err, ErrDestinationChanged) && (errors.Is(err, os.ErrExist) || errors.Is(err, os.ErrNotExist)) {
+		return fmt.Errorf("%w: %v", ErrDestinationChanged, err)
+	}
+	return err
+}
+
 // moveFastFile moves a file within root from task.OldRelPath to
 // task.RelPath. It tries a confined rename first, falling back to an atomic
-// copy+remove when rename fails (e.g. across devices).
-func moveFastFile(root *fs.Tree, task reconcile.FastTask) error {
+// copy+remove when rename fails (e.g. across devices). With files (root's
+// side of the scan; nil: unchecked) the file moved must still be the
+// scanned one, and the rename never replaces an entry created at
+// task.RelPath since; either change defers the move.
+func moveFastFile(root *fs.Tree, task reconcile.FastTask, files map[string]fs.FileEntry) error {
 	src := filepath.FromSlash(task.OldRelPath)
 	dst := filepath.FromSlash(task.RelPath)
 
@@ -157,13 +247,28 @@ func moveFastFile(root *fs.Tree, task reconcile.FastTask) error {
 
 	info, err := root.Lstat(src)
 	if err != nil {
+		if files != nil {
+			return asDeferral(err)
+		}
 		return err
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("move source is not a regular file: %s", src)
 	}
+	if files != nil {
+		scanned, ok := files[task.OldRelPath]
+		if !ok {
+			return ErrDestinationChanged
+		}
+		if err := checkObserved(scanned)(root, src); err != nil {
+			return err
+		}
+	}
 	if err := renameFunc(root, src, root, dst, true); err != nil {
 		if !errors.Is(err, unix.EXDEV) {
+			if files != nil {
+				return asDeferral(err)
+			}
 			return err
 		}
 		if err := copyFunc(root, src, root, dst); err != nil {
