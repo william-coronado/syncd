@@ -1,0 +1,43 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9SWPKPGH35Y62WETWEZJPZN",
+  "strategy": "manual-commit",
+  "branch": "wcorona/wil-6-protect-fast-sync-destinations-from-edits-made",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "CLAUDE.md",
+    "internal/app/fast_destination_test.go",
+    "internal/app/sync_once.go",
+    "internal/execute/fast_exec.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 25954,
+    "cache_read_tokens": 3578783,
+    "output_tokens": 18682,
+    "api_call_count": 11
+  },
+  "redaction": {
+    "replacements": 19,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 7,
+      "key_context": 12,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
