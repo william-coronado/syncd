@@ -205,7 +205,9 @@ Run it from a clean `main`: `deploy/deploy.sh --test`. Options: `--list`,
 ## Issue tracking
 
 Track all work in the [syncd Linear project](https://linear.app/william-overdrive/project/syncd-b9100999a1c3/)
-(team `WIL`). Check for an existing issue before filing a new one.
+(team `WIL`). Check for an existing issue before filing a new one; if a
+duplicate slips through, keep the older one and mark the newer as its
+duplicate.
 
 - Use `Bug` for incorrect behaviour. Include the command, `syncd version`
   output if available, OS, storage type, steps to reproduce, and expected
