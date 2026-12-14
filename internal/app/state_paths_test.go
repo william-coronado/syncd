@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"syncd/internal/fs"
 	"syncd/internal/reconcile"
@@ -353,4 +355,166 @@ func TestReservedStatePaths_CollapsesFilesInsideReservedDir(t *testing.T) {
 	if strings.Join(reservedPaths(got), ",") != "st,st-other.log" {
 		t.Fatalf("reserved = %v, want [st st-other.log]", reservedPaths(got))
 	}
+}
+
+func TestReservedStatePaths_SymlinkedLogReservesEntryAndTarget(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	target := filepath.Join(root, "real", "w.log")
+	writeTestFile(t, target, "")
+	entry := filepath.Join(root, "logs", "w.log")
+	if err := os.MkdirAll(filepath.Dir(entry), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, entry); err != nil {
+		t.Fatal(err)
+	}
+	outsideLog := filepath.Join(root, "logs", "o.log")
+	writeTestFile(t, filepath.Join(outside, "o.log"), "")
+	if err := os.Symlink(filepath.Join(outside, "o.log"), outsideLog); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReservedStatePaths([]string{root}, nil, []string{entry, outsideLog})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(reservedPaths(got), ",") != "logs/w.log,real/w.log,logs/o.log" {
+		t.Fatalf("reserved = %v", reservedPaths(got))
+	}
+}
+
+func TestIgnoreMatcherReserve_NewlineInDescendant(t *testing.T) {
+	m, err := fs.LoadIgnoreMatcher(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Reserve(fs.ReservedPath{Path: "st"})
+	if !m.Match("st/a\nb.db", false) || !m.Match("st/dir\n/x", false) {
+		t.Error("a descendant whose name holds a newline escaped the reservation")
+	}
+	if m.Match("st\n/x", false) {
+		t.Error("matched a different top-level name")
+	}
+}
+
+// rightStateTree lays out a state directory inside the RIGHT root, the
+// destination of a one-way sync: mirror would delete it as extraneous.
+func rightStateTree(t *testing.T, right string) string {
+	t.Helper()
+	state := filepath.Join(right, "cfg", "syncd")
+	writeTestFile(t, filepath.Join(state, "manifest-x.db"), "db")
+	writeTestFile(t, filepath.Join(state, "trash", "2026-01-01", "r-1", "gone.txt"), "trashed")
+	return state
+}
+
+func TestSyncOnce_StateUnderRightRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode reconcile.FastMode
+		hash bool
+	}{{"mirror", reconcile.FastMirror, false}, {"update", reconcile.FastUpdate, false}, {"two-way", reconcile.FastTwoWay, false}, {"hash", "", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatedHome(t)
+			left, right := t.TempDir(), t.TempDir()
+			writeTestFile(t, filepath.Join(left, "doc.txt"), "doc")
+			writeTestFile(t, filepath.Join(left, "cfg", "keep.txt"), "user")
+			state := rightStateTree(t, right)
+			before := treeSnapshot(t, state)
+			err := SyncOnce(context.Background(), SyncOptions{
+				Name: "t", Left: left, Right: right, Mode: tc.mode, UseHash: tc.hash, Assume: true, Workers: 1,
+				DBPath: filepath.Join(state, "jobs.db"), StateDir: state,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertExists(t, filepath.Join(right, "doc.txt"))
+			assertExists(t, filepath.Join(right, "cfg", "keep.txt"))
+			assertAbsent(t, filepath.Join(left, "cfg", "syncd"))
+			after := treeSnapshot(t, state)
+			for p, v := range before {
+				// The directory itself changes: this run's own jobs.db is
+				// created in it.
+				if p != state && after[p] != v {
+					t.Errorf("state entry %s changed: %q -> %q", p, v, after[p])
+				}
+			}
+		})
+	}
+}
+
+func TestSyncOnce_DryRunStateUnderRightRoot(t *testing.T) {
+	isolatedHome(t)
+	left, right := t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(left, "doc.txt"), "doc")
+	state := rightStateTree(t, right)
+	for _, hash := range []bool{false, true} {
+		out := captureStdout(t, func() {
+			err := SyncOnce(context.Background(), SyncOptions{
+				Name: "t", Left: left, Right: right, Mode: reconcile.FastMirror, UseHash: hash, DryRun: true, Workers: 1,
+				DBPath: filepath.Join(t.TempDir(), "jobs.db"), StateDir: state,
+			})
+			if err != nil && !hash {
+				t.Fatal(err)
+			}
+		})
+		if strings.Contains(out, "cfg/syncd") {
+			t.Errorf("hash=%v: dry-run plans state files:\n%s", hash, out)
+		}
+	}
+}
+
+func TestRunWatch_StateUnderRemoteRoot(t *testing.T) {
+	isolatedHome(t)
+	local, remote := t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(remote, ".synclock"), "")
+	writeTestFile(t, filepath.Join(local, "doc.txt"), "doc")
+	state := filepath.Join(remote, "st")
+	err := RunWatch(context.Background(), WatchConfig{LocalRoot: local, RemoteRoot: remote, StateDir: state, NoTrash: true},
+		func(ctx context.Context, p RobustParams, matcher *fs.IgnoreMatcher, cfg WatchConfig) error {
+			if !matcher.Match("st/x.log", false) {
+				t.Error("the watcher's matcher does not exclude the remote-side state dir")
+			}
+			for i := 0; i < 2; i++ {
+				if _, _, err := RunRobustOnce(ctx, p); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertExists(t, filepath.Join(remote, "doc.txt"))
+	assertAbsent(t, filepath.Join(local, "st"))
+	assertExists(t, filepath.Join(remote, "st"))
+}
+
+// treeSnapshot records every entry under root (path, mode, mtime and
+// content), to prove a command changed nothing.
+func treeSnapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	snap := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d iofs.DirEntry, err error) error {
+		if err != nil {
+			snap[p] = "error: " + err.Error()
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		entry := info.Mode().String() + " " + info.ModTime().Format(time.RFC3339Nano)
+		if info.Mode().IsRegular() {
+			if b, err := os.ReadFile(p); err == nil {
+				entry += " " + string(b)
+			} else {
+				entry += " unreadable"
+			}
+		}
+		snap[p] = entry
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
 }

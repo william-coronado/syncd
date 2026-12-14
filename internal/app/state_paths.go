@@ -53,64 +53,109 @@ func SQLiteFiles(db string) []string {
 // a different spelling of the same directory - case on a case-insensitive
 // volume, a symlinked ancestor - is still found, and a path that does not
 // exist yet (a database not created so far) is located by its deepest
-// existing ancestor. Only the location itself is reserved: a sibling with
-// a similar name (".local/state/syncd-old") still syncs.
+// existing ancestor. A state path that is a symlink reserves both the
+// entry and its target (see stateLocations). Only the location itself is
+// reserved: a sibling with a similar name (".local/state/syncd-old") still
+// syncs. If either root's volume ignores case, every reservation does too,
+// since the list is shared by both scans.
+//
+// Reserving a path on both sides also excludes whatever the peer holds at
+// that relative path, even if it is not a copy of syncd's state. That is
+// deliberate: excluded on one side only, the peer's file would look new and
+// be copied over the live state file.
 //
 // It refuses a configuration it cannot make safe: a root that is a state
 // directory or lies inside one, since excluding the state would exclude
 // the whole tree.
 func ReservedStatePaths(roots, stateDirs, stateFiles []string) ([]fs.ReservedPath, error) {
-	var out []fs.ReservedPath
-	seen := map[fs.ReservedPath]bool{}
-	add := func(rp fs.ReservedPath) {
-		if !seen[rp] {
-			seen[rp] = true
-			out = append(out, rp)
-		}
-	}
+	var rootLocs []rootLocation
+	// One list serves both scans, so a reservation must match on either
+	// side: if either root's volume ignores case, a differently cased copy
+	// there is the same path, and every reservation matches without case.
+	insensitive := false
 	for _, root := range roots {
 		if root == "" {
 			continue
 		}
-		rootLoc, err := locateRoot(root)
+		loc, err := locateRoot(root)
 		if err != nil {
 			return nil, err
 		}
-		insensitive := caseInsensitiveDir(rootLoc.existing)
-		for i, p := range append(append([]string(nil), stateDirs...), stateFiles...) {
-			if p == "" {
-				continue
-			}
-			loc, err := locateRoot(p)
-			if err != nil {
-				return nil, err
-			}
-			isDir := i < len(stateDirs)
-			if isDir {
-				inside, err := rootContains(loc, rootLoc)
+		rootLocs = append(rootLocs, loc)
+		if caseInsensitiveDir(loc.existing) {
+			insensitive = true
+		}
+	}
+
+	var out []fs.ReservedPath
+	seen := map[string]bool{}
+	for i, p := range append(append([]string(nil), stateDirs...), stateFiles...) {
+		if p == "" {
+			continue
+		}
+		isDir := i < len(stateDirs)
+		locs, err := stateLocations(p)
+		if err != nil {
+			return nil, err
+		}
+		for ri, rootLoc := range rootLocs {
+			for _, loc := range locs {
+				if isDir {
+					inside, err := rootContains(loc, rootLoc)
+					if err != nil {
+						return nil, err
+					}
+					if inside {
+						return nil, fmt.Errorf("sync root %s is syncd's state directory %s or lies inside it; choose another root or a different --state-dir", roots[ri], p)
+					}
+				}
+				rel, inside, err := relativeWithin(rootLoc, loc)
 				if err != nil {
 					return nil, err
 				}
-				if inside {
-					return nil, fmt.Errorf("sync root %s is syncd's state directory %s or lies inside it; choose another root or a different --state-dir", root, p)
+				if !inside {
+					continue
+				}
+				if len(rel) == 0 {
+					// Only a directory can be a root, and rootContains
+					// caught that above.
+					return nil, fmt.Errorf("sync root %s is a syncd state location", roots[ri])
+				}
+				rp := norm.NFC.String(path.Join(rel...))
+				if !seen[rp] {
+					seen[rp] = true
+					out = append(out, fs.ReservedPath{Path: rp, CaseInsensitive: insensitive})
 				}
 			}
-			rel, inside, err := relativeWithin(rootLoc, loc)
-			if err != nil {
-				return nil, err
-			}
-			if !inside {
-				continue
-			}
-			if len(rel) == 0 {
-				// A state file cannot be a directory root; only a
-				// directory reaches here, and rootContains caught it.
-				return nil, fmt.Errorf("sync root %s is a syncd state location", root)
-			}
-			add(fs.ReservedPath{Path: norm.NFC.String(path.Join(rel...)), CaseInsensitive: insensitive})
 		}
 	}
 	return withoutNested(out), nil
+}
+
+// stateLocations locates state path p twice when it is (or ends in) a
+// symlink: as the entry itself, with only its parent directories resolved,
+// and as the file it points to. Both are syncd's: log rotation renames the
+// entry to ".old" and creates a regular file under its name, so reserving
+// only the target would leave the live log unreserved after the first
+// rotation.
+func stateLocations(p string) ([]rootLocation, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", p, err)
+	}
+	target, err := locateRoot(abs)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := os.Lstat(abs); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return []rootLocation{target}, nil
+	}
+	parent, err := locateRoot(filepath.Dir(abs))
+	if err != nil {
+		return nil, err
+	}
+	entry := rootLocation{existing: parent.existing, missing: append(append([]string(nil), parent.missing...), filepath.Base(abs))}
+	return []rootLocation{entry, target}, nil
 }
 
 // withoutNested drops each reserved path that lies beneath another one

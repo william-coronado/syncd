@@ -90,7 +90,9 @@ func (m *IgnoreMatcher) Reserve(paths ...ReservedPath) {
 		if p.Path == "" {
 			continue
 		}
-		expr := "^" + regexp.QuoteMeta(p.Path) + `(?:/.*)?$`
+		// (?s): a name may contain a newline, and "." must still match it
+		// or a descendant with one would escape the reservation.
+		expr := "(?s)^" + regexp.QuoteMeta(p.Path) + `(?:/.*)?$`
 		if p.CaseInsensitive {
 			expr = "(?i)" + expr
 		}
