@@ -1,0 +1,45 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T6TXNNT540KB5Q7GN7YH6S",
+  "strategy": "manual-commit",
+  "branch": "wcorona/wil-16-sync-json-output",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "README.md",
+    "internal/app/directories.go",
+    "internal/app/report.go",
+    "internal/app/report_test.go",
+    "internal/app/sync_loop.go",
+    "internal/app/sync_once.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 14537,
+    "cache_read_tokens": 2558134,
+    "output_tokens": 6446,
+    "api_call_count": 10
+  },
+  "redaction": {
+    "replacements": 111,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 131,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
