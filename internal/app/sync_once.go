@@ -61,6 +61,13 @@ type SyncOptions struct {
 	// Trash receives deleted files that live on a local disk; nil removes
 	// them outright.
 	Trash *fs.Trash
+	// StateDir is syncd's state directory (jobs.db, the --hash databases,
+	// locks, trash). If a root contains it, or DBPath, they are excluded
+	// from the sync on both sides (see ReservedStatePaths). "" checks
+	// DBPath only.
+	StateDir string
+	// reserved is what SyncOnce derived from StateDir and DBPath.
+	reserved []fs.ReservedPath
 }
 
 // SyncOnce runs a single fast job (mirror/update/two-way). If opts.UseHash
@@ -90,6 +97,11 @@ func SyncOnce(ctx context.Context, opts SyncOptions) error {
 	}
 
 	if err := prepareRoots(opts, hasPriorState); err != nil {
+		return err
+	}
+
+	opts.reserved, err = ReservedStatePaths([]string{opts.Left, opts.Right}, []string{opts.StateDir}, SQLiteFiles(opts.DBPath))
+	if err != nil {
 		return err
 	}
 
@@ -325,7 +337,13 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err erro
 		}
 		defer local.Close()
 		defer remote.Close()
-		scans, err = fs.ScanTrees(ctx, local, remote, nil, fs.HashNever, nil)
+		var matcher *fs.IgnoreMatcher
+		matcher, err = local.LoadIgnoreMatcher()
+		if err != nil {
+			return fmt.Errorf("scan: %w", err)
+		}
+		matcher.Reserve(opts.reserved...)
+		scans, err = fs.ScanTreesWithMatcher(ctx, local, remote, nil, fs.HashNever, nil, matcher)
 	}
 
 	if err != nil {
@@ -480,8 +498,8 @@ func checkFastDeleteLimit(limit reconcile.DeleteLimit, tasks []reconcile.FastTas
 	return limit.Check("right", delR, rightFiles)
 }
 
-// scanPairForOpts scans opts.Left/opts.Right, exactly via fs.ScanPair,
-// UNLESS opts.DryRun is set - --dry-run skips createRoots, so a root that
+// scanPairForOpts scans opts.Left/opts.Right as fs.ScanPair does, plus
+// opts.reserved, UNLESS opts.DryRun is set - --dry-run skips createRoots, so a root that
 // doesn't exist yet is a real possibility here (never true for a
 // non-dry-run call, since createRoots already ran by the time this is
 // called), and fs.ScanPair/ScanTree deliberately abort the whole scan if
@@ -491,18 +509,28 @@ func checkFastDeleteLimit(limit reconcile.DeleteLimit, tasks []reconcile.FastTas
 // treats a missing root as an empty tree for the PREVIEW rather than
 // creating it or failing the scan.
 func scanPairForOpts(ctx context.Context, opts SyncOptions, manifest map[string]db.ManifestRow, policy fs.HashPolicy) (fs.ScanPairResult, error) {
-	if !opts.DryRun {
-		return fs.ScanPair(ctx, opts.Left, opts.Right, manifest, policy, nil)
-	}
-
-	// Mirrors fs.ScanPair's own local-root-relative ignore matcher and
-	// validateSMBName (true for local/left, false for remote/right), just
-	// scanning each side in turn instead of concurrently - dry-run preview
-	// is not the hot path.
 	matcher, err := fs.LoadIgnoreMatcher(opts.Left)
 	if err != nil {
 		return fs.ScanPairResult{}, err
 	}
+	matcher.Reserve(opts.reserved...)
+	if !opts.DryRun {
+		local, err := fs.OpenTree(opts.Left)
+		if err != nil {
+			return fs.ScanPairResult{}, err
+		}
+		defer local.Close()
+		remote, err := fs.OpenTree(opts.Right)
+		if err != nil {
+			return fs.ScanPairResult{}, err
+		}
+		defer remote.Close()
+		return fs.ScanTreesWithMatcher(ctx, local, remote, manifest, policy, nil, matcher)
+	}
+
+	// Mirrors fs.ScanTrees's validateSMBName (true for local/left, false
+	// for remote/right), just scanning each side in turn instead of
+	// concurrently - dry-run preview is not the hot path.
 	local, err := scanRootOrEmpty(ctx, opts.Left, manifest, true, matcher, policy)
 	if err != nil {
 		return fs.ScanPairResult{}, err
@@ -788,6 +816,7 @@ func runRobustOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 		Logger:      logger,
 		Policy:      fs.HashAlways,
 		ConfirmPlan: confirmPlan,
+		Reserved:    opts.reserved,
 	})
 	if errors.Is(runErr, ErrAborted) {
 		return ErrAborted

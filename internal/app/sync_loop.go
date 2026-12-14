@@ -66,6 +66,32 @@ type RobustParams struct {
 	// Rehash, if set, makes the next cycle that scans a path whose verified
 	// copy failed hash it afresh (see RehashSet). nil trusts the cache.
 	Rehash *RehashSet
+	// Reserved are root-relative paths of syncd's own state that lie inside
+	// a root (see ReservedStatePaths): excluded from every scan, on both
+	// sides, whatever .syncdignore says.
+	Reserved []fs.ReservedPath
+}
+
+// ignoreMatcher loads local's ignore rules with p.Reserved added.
+func (p RobustParams) ignoreMatcher(local *fs.Tree) (*fs.IgnoreMatcher, error) {
+	m, err := local.LoadIgnoreMatcher()
+	if err != nil {
+		return nil, err
+	}
+	m.Reserve(p.Reserved...)
+	return m, nil
+}
+
+// LoadIgnoreMatcher is the matcher every cycle of p scans with: the local
+// root's .syncdignore plus p.Reserved. The watch loop builds its watcher
+// from it, so reserved paths raise no events either.
+func (p RobustParams) LoadIgnoreMatcher() (*fs.IgnoreMatcher, error) {
+	m, err := fs.LoadIgnoreMatcher(p.LocalRoot)
+	if err != nil {
+		return nil, err
+	}
+	m.Reserve(p.Reserved...)
+	return m, nil
 }
 
 // refusalSampleSize caps the paths listed in a DeleteRefusal.
@@ -220,7 +246,7 @@ func RunRobustOnce(ctx context.Context, p RobustParams) (reconcile.Plan, int, er
 
 	// Read once: the scan and directory removal must judge entries by the
 	// same rules, even if .syncdignore is edited mid-cycle.
-	matcher, err := local.LoadIgnoreMatcher()
+	matcher, err := p.ignoreMatcher(local)
 	if err != nil {
 		return reconcile.Plan{}, 0, &robustHardError{stage: "scan", err: err}
 	}
@@ -427,7 +453,7 @@ func RunRobustScoped(ctx context.Context, p RobustParams, relPaths map[string]st
 	}
 	defer local.Close()
 	defer remote.Close()
-	matcher, err := local.LoadIgnoreMatcher()
+	matcher, err := p.ignoreMatcher(local)
 	if err != nil {
 		return reconcile.Plan{}, 0, err
 	}

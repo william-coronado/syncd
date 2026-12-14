@@ -107,6 +107,17 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 		return err
 	}
 
+	// syncd's own state must never sync: the default state directory (sync,
+	// the macOS service logs and any other daemon keep theirs there), this
+	// daemon's --state-dir, and each state file wherever an override put it.
+	var stateFiles []string
+	stateFiles = append(stateFiles, SQLiteFiles(paths.DBPath)...)
+	stateFiles = append(stateFiles, paths.LogPath, paths.LogPath+".old", paths.LockPath, paths.ApprovePath, paths.RefusalPath)
+	reserved, err := ReservedStatePaths([]string{cfg.LocalRoot, cfg.RemoteRoot}, []string{DefaultStateDir(), paths.StateDir, paths.TrashDir}, stateFiles)
+	if err != nil {
+		return err
+	}
+
 	logger, err := runtime.NewLogger(cfg.Silent, paths.LogPath)
 	if err != nil {
 		return err
@@ -132,11 +143,6 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 	defer sqlDB.Close()
 	repo := db.NewManifestRepo(sqlDB)
 
-	matcher, err := fs.LoadIgnoreMatcher(cfg.LocalRoot)
-	if err != nil {
-		return err
-	}
-
 	var trash *fs.Trash
 	if !cfg.NoTrash {
 		trash = fs.NewTrash(paths.TrashDir)
@@ -158,7 +164,8 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 		DeleteWindow: NewDeleteWindow(DefaultDeleteWindow),
 		// Also for the daemon's life: a path whose verified copy failed is
 		// rehashed by whichever later cycle scans it next.
-		Rehash: NewRehashSet(),
+		Rehash:   NewRehashSet(),
+		Reserved: reserved,
 		ApproveDeletes: func(fingerprint string) bool {
 			return runtime.ConsumeDeleteApproval(paths.ApprovePath, fingerprint)
 		},
@@ -167,6 +174,14 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 				logger.Warn("could not record the refused deletions; 'syncd approve-deletes' will not find them", map[string]any{"error": err.Error()})
 			}
 		},
+	}
+
+	matcher, err := p.LoadIgnoreMatcher()
+	if err != nil {
+		return err
+	}
+	if len(reserved) > 0 {
+		logger.Printf("syncd watch: state inside a root is excluded from sync: %s", reservedList(reserved))
 	}
 
 	return runLoop(ctx, p, matcher, cfg)

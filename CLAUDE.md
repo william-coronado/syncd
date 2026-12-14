@@ -186,6 +186,14 @@ remote view via `db.RemoteStatView`.
   or with equal mtimes, must fall back to keep-both rather than overwrite a
   version it cannot keep. `sync --hash` leaves it at the zero value
   (keep-both).
+- **State never syncs** (`app.ReservedStatePaths`, `fs.ReservedPath`): the
+  default state dir, `watch`'s `--state-dir`, and every state file
+  (db + SQLite sidecars, log + `.old`, locks, approval/refusal files) that
+  lies inside either root is reserved: `IgnoreMatcher.Reserve` excludes it
+  before any rule (no `!` can re-include it), on both sides, in every scan
+  and in the watcher. Keep new matcher call sites going through
+  `RobustParams.ignoreMatcher`/`LoadIgnoreMatcher` or `opts.reserved`. A
+  root inside the state dir is refused.
 - `watch --wait-for-remote` waits *before* roots are resolved or the lock is
   taken; `syncd service install` always passes it. The generated service
   definitions carry no mount dependency on purpose.

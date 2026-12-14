@@ -204,7 +204,7 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 		if sig == lastIgnore {
 			return
 		}
-		newMatcher, err := fs.LoadIgnoreMatcher(p.LocalRoot)
+		newMatcher, err := p.LoadIgnoreMatcher()
 		if err != nil {
 			// Keep the old rules; scans will fail on the same error until
 			// the file is fixed, which is the louder signal.

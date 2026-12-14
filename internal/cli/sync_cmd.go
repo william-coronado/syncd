@@ -298,6 +298,7 @@ func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions) error {
 		Progress:  progress,
 		MaxDelete: ropts.MaxDelete,
 		Trash:     ropts.Trash,
+		StateDir:  app.DefaultStateDir(),
 
 		HighlightPath: summaryPathHighlighter(),
 	}

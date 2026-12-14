@@ -62,6 +62,52 @@ type ignoreRule struct {
 // otherwise exclude.
 type IgnoreMatcher struct {
 	rules []ignoreRule
+	// reserved are paths excluded before any rule is consulted, so no
+	// .syncdignore negation can re-include them (see Reserve).
+	reserved []*regexp.Regexp
+}
+
+// ReservedPath is a root-relative path syncd keeps out of reconciliation
+// whatever the ignore rules say: one of its own state files or directories
+// that lies inside a sync root (see Reserve).
+type ReservedPath struct {
+	// Path is root-relative, forward-slash separated and NFC-normalized, as
+	// scans key paths.
+	Path string
+	// CaseInsensitive matches Path regardless of case, for a path on a
+	// volume that looks names up that way (the macOS default, SMB).
+	CaseInsensitive bool
+}
+
+// Reserve excludes each path, and everything beneath it, from m. Unlike a
+// pattern, a reserved path is matched literally (glob characters in it are
+// ordinary characters), and it is checked before the rules, so a "!"
+// pattern cannot re-include it. Used for syncd's own state directory when
+// a root contains it: its live database, logs, locks and trash must never
+// be copied to the peer.
+func (m *IgnoreMatcher) Reserve(paths ...ReservedPath) {
+	for _, p := range paths {
+		if p.Path == "" {
+			continue
+		}
+		// (?s): a name may contain a newline, and "." must still match it
+		// or a descendant with one would escape the reservation.
+		expr := "(?s)^" + regexp.QuoteMeta(p.Path) + `(?:/.*)?$`
+		if p.CaseInsensitive {
+			expr = "(?i)" + expr
+		}
+		m.reserved = append(m.reserved, regexp.MustCompile(expr))
+	}
+}
+
+// Reserved reports whether relPath is, or lies beneath, a reserved path.
+func (m *IgnoreMatcher) Reserved(relPath string) bool {
+	for _, re := range m.reserved {
+		if re.MatchString(relPath) {
+			return true
+		}
+	}
+	return false
 }
 
 // LoadIgnoreMatcher builds a matcher from the built-in defaults plus
@@ -118,6 +164,9 @@ func parseIgnoreFile(data []byte) []string {
 // Match reports whether relPath (forward-slash separated and root-relative,
 // as produced by NormalizeRelativePath) should be excluded from sync.
 func (m *IgnoreMatcher) Match(relPath string, isDir bool) bool {
+	if m.Reserved(relPath) {
+		return true
+	}
 	ignored := false
 	for _, r := range m.rules {
 		if r.dirOnly && !isDir {
