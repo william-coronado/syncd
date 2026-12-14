@@ -217,7 +217,8 @@ target it restarts any running `syncd watch` service (launchd or systemd) whose
 binary is the one installed, so it picks up the new binary (no service
 reinstall needed). It then waits, all targets in parallel, for each restarted
 daemon to log `watch.FirstFullCycleMessage` (`watch: first full cycle
-complete`) and exits non-zero if one logs an error first or times out (its
+complete`; logged once, after the first whole-tree cycle with no error and
+no failed operation) and exits non-zero if one logs an error first or times out (its
 `--remote-poll` plus `SYNCD_WAIT_TIMEOUT`, default 300s). The script greps for
 that exact text, so keep the message stable, along with the service names
 `com.syncd.watch*` / `syncd-watch*`. The script runs under macOS's stock bash
