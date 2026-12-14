@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T6QEBGD9H56WY7JHV03FNF",
+  "strategy": "manual-commit",
+  "branch": "wcorona/wil-20-docs-corrections",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "README.md",
+    "internal/cli/watch_cmd.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 27483,
+    "cache_read_tokens": 3981455,
+    "output_tokens": 10967,
+    "api_call_count": 17
+  },
+  "redaction": {
+    "replacements": 109,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 129,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
