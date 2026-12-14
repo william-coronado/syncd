@@ -232,3 +232,14 @@ directory on B's walk against A's mount table entries (`/proc/self/mountinfo`
 root field), or reject a root that is itself under a bind mount. Also
 accepted: two concurrent processes creating roots during the check, which
 any validate-then-create sequence shares.
+
+### 38. Go 1.26 stamps the wrong revision in a linked git worktree
+
+`syncd version` reports what `go build` stamps unless the build overrides
+it. With Go 1.26.11, a linked worktree nested inside its main checkout (as
+`.claude/worktrees/*` are) gets the **main checkout's** commit, and one
+outside any checkout gets none; an ordinary checkout is correct, and so is
+Go 1.27.4 in all three. `deploy/deploy.sh` sets the revision from git, so
+only a plain `go build` in a worktree is affected. Done = `go.mod` requires
+a toolchain that stamps worktrees correctly (re-run the three builds above
+to confirm), and the override in `deploy.sh` can go.
