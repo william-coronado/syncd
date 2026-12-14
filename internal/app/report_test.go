@@ -78,7 +78,7 @@ func TestReport_NoChangesAndCompleted(t *testing.T) {
 	if err := SyncOnce(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
-	if r.Status != StatusNoChanges || len(r.Actions) != 0 {
+	if r.Status != StatusNoChanges || len(r.Actions) != 0 || r.Executed {
 		t.Fatalf("report = %+v", r)
 	}
 	b, _ := json.Marshal(r)
@@ -190,6 +190,20 @@ func TestReport_PartialFailure(t *testing.T) {
 			t.Errorf("hash=%v: failures = %+v deferred = %+v err = %s", hash, r.Failures, r.Deferred, r.Error)
 		}
 		assertExists(t, filepath.Join(right, "ok.txt"))
+		// The failure survives a JSON round trip as a script reads it.
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back JobReport
+		if err := json.Unmarshal(b, &back); err != nil {
+			t.Fatal(err)
+		}
+		if back.Status != StatusFailed || !back.Executed || len(back.Failures) != 1 ||
+			back.Failures[0].Path != "blocked.txt" || back.Failures[0].Action != "copy_left_to_right" || back.Failures[0].Error == "" ||
+			back.FailedOperations != r.FailedOperations {
+			t.Errorf("hash=%v: decoded = %+v", hash, back)
+		}
 	}
 }
 
@@ -217,5 +231,59 @@ func TestReport_UnresolvedAndConflicts(t *testing.T) {
 	}
 	if r.Status != StatusUnresolved || !reflect.DeepEqual(r.Unresolved, []string{"a.txt"}) {
 		t.Fatalf("report = %+v", r)
+	}
+}
+
+// An empty --hash plan, accepted at the prompt, ran nothing.
+func TestReport_HashNoChangesNotExecuted(t *testing.T) {
+	left, right := t.TempDir(), t.TempDir()
+	for _, assume := range []bool{true, false} {
+		opts, r := quietOpts(t, left, right, reconcile.FastTwoWay)
+		opts.UseHash, opts.Assume = true, assume
+		opts.Confirm = func(string) bool { return true }
+		if err := SyncOnce(context.Background(), opts); err != nil {
+			t.Fatal(err)
+		}
+		if r.Status != StatusNoChanges || r.Executed {
+			t.Errorf("assume=%v: report = %+v", assume, r)
+		}
+	}
+}
+
+// A report reused for a second run carries nothing over from the first.
+func TestReport_ReuseResetsOutcome(t *testing.T) {
+	left, right := t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(left, "a.txt"), "a")
+	opts, r := quietOpts(t, left, right, reconcile.FastMirror)
+	opts.Assume = true
+	r.Error, r.Executed, r.FailedOperations = "old", true, 3
+	r.DeleteRefusal = &DeleteRefusalReport{Deletes: 9}
+	opts.DryRun = true
+	if err := SyncOnce(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != StatusDryRun || r.Error != "" || r.Executed || r.FailedOperations != 0 || r.DeleteRefusal != nil {
+		t.Errorf("report = %+v", r)
+	}
+}
+
+// A run cancelled before execution starts claims no execution, and every
+// planned action is accounted for as a failure.
+func TestReport_CancelledBeforeExecution(t *testing.T) {
+	left, right := t.TempDir(), t.TempDir()
+	for i := 0; i < 5; i++ {
+		writeTestFile(t, filepath.Join(left, fmt.Sprintf("f%d.txt", i)), "x")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	opts, r := quietOpts(t, left, right, reconcile.FastMirror)
+	opts.Confirm = func(string) bool { cancel(); return true }
+	if err := SyncOnce(ctx, opts); err == nil {
+		t.Fatal("expected a cancellation error")
+	}
+	if r.Executed || r.Status != StatusFailed || len(r.Failures) != 5 {
+		t.Errorf("report = %+v", r)
+	}
+	for i := 0; i < 5; i++ {
+		assertAbsent(t, filepath.Join(right, fmt.Sprintf("f%d.txt", i)))
 	}
 }

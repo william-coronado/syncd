@@ -162,8 +162,10 @@ input, declines that job. `--max-delete` still refuses an unattended run.
   is kept as a conflict copy), `conflict_keep_both` (`--hash`), and
   `mkdir_left`, `mkdir_right`, `rmdir_left`, `rmdir_right` (`--hash`,
   empty directories). It also carries the engine's own `type`.
-- `executed` reports that the plan was carried out. `failures` lists the
-  actions that failed, each with its `error`. `deferred` lists actions
+- `executed` reports that execution of a non-empty plan began (false for
+  a preview, an empty plan, or a run declined, refused or cancelled
+  first). `failures` lists the actions that failed, each with its
+  `error`, including any a cancellation stopped before they ran. `deferred` lists actions
   skipped because their destination changed after the scan.
   `failed_operations` also counts failed directory operations.
 - Paths are root-relative, `/`-separated and sorted. Every list is present

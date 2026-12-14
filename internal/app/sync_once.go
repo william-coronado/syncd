@@ -449,7 +449,9 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err erro
 				opts.Report.fail(fastReportAction(t), err)
 			}
 		}
-		opts.Report.setExecuted()
+		if ctx.Err() == nil {
+			opts.Report.setExecuted()
+		}
 		deferred, err = execute.RunFastTasksObserved(ctx, opts.Workers, local, remote, res.Tasks, scan, opts.Progress, opts.Trash, onFailure)
 		opts.Report.deferFast(deferred)
 		if err != nil {

@@ -154,3 +154,41 @@ func TestStdinConfirm(t *testing.T) {
 }
 
 func bufioReader(s string) *bufio.Reader { return bufio.NewReader(strings.NewReader(s)) }
+
+// Without --yes, --json reads its answer from the command's input.
+func TestSyncCmdJSON_ConfirmReadsCommandInput(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	left, right := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(left, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rootCmd.SetIn(strings.NewReader("yes\n"))
+	t.Cleanup(func() { rootCmd.SetIn(nil); syncJSON = false })
+	var out string
+	var err error
+	captureOSStdout(t, func() {
+		out, err = executeRoot(t, "sync", "--left", left, "--right", right, "--mode", "mirror", "--json")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc := decodeSyncDoc(t, out); len(doc.Jobs) != 1 || doc.Jobs[0].Status != app.StatusCompleted {
+		t.Fatalf("doc = %+v", doc)
+	}
+	if _, err := os.Stat(filepath.Join(right, "a.txt")); err != nil {
+		t.Error("the confirmed job did not run")
+	}
+}
+
+// A failed write of the document is reported even when a job failed too.
+func TestSyncJobsJSON_WriteErrorNotHiddenByJobFailure(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	jobs := []SyncJob{{Name: "bad", Left: t.TempDir(), Right: t.TempDir(), Mode: "sideways"}}
+	var err error
+	captureOSStdout(t, func() {
+		err = runSyncJobs(context.Background(), jobs, syncRunOptions{JSON: true, Stdout: failingWriter{}, JobsDBPath: filepath.Join(t.TempDir(), "jobs.db")})
+	})
+	if err == nil || !strings.Contains(err.Error(), "write JSON report") || !strings.Contains(err.Error(), "1 of 1") {
+		t.Errorf("err = %v", err)
+	}
+}

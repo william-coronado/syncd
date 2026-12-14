@@ -2,6 +2,8 @@ package execute
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -263,4 +265,50 @@ func TestRunFastTasksReportsProgressPerTask(t *testing.T) {
 	if !sink.done {
 		t.Error("Done was not called")
 	}
+}
+
+// Every task a cancelled run never applied is reported, whether a worker
+// skipped it or the feeder never handed it out.
+func TestRunFastTasksObserved_CancelReportsEveryUnrunTask(t *testing.T) {
+	left, right := t.TempDir(), t.TempDir()
+	var tasks []reconcile.FastTask
+	for i := 0; i < 50; i++ {
+		name := fmt.Sprintf("f%02d", i)
+		os.WriteFile(filepath.Join(left, name), []byte("x"), 0o644)
+		tasks = append(tasks, reconcile.FastTask{Type: reconcile.CopyL2R, RelPath: name, Size: 1})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var mu sync.Mutex
+	reported := map[string]bool{}
+	lt, rt := openTestTrees(t, left, right)
+	_, err := RunFastTasksObserved(ctx, 2, lt, rt, tasks, nil, nil, nil, func(task reconcile.FastTask, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: err = %v", task.RelPath, err)
+		}
+		reported[task.RelPath] = true
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(reported) != len(tasks) {
+		t.Errorf("reported %d of %d unrun tasks", len(reported), len(tasks))
+	}
+}
+
+func openTestTrees(t *testing.T, left, right string) (*fs.Tree, *fs.Tree) {
+	t.Helper()
+	l, err := fs.OpenTree(left)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	r, err := fs.OpenTree(right)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	return l, r
 }

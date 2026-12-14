@@ -147,6 +147,7 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 	return runSyncJobs(ctx, jobs, syncRunOptions{
 		JSON:       syncJSON,
 		Stdout:     cmd.OutOrStdout(),
+		Stdin:      cmd.InOrStdin(),
 		UseHash:    syncUseHash,
 		Assume:     syncAssume,
 		DryRun:     syncDryRun,
@@ -205,7 +206,9 @@ type syncRunOptions struct {
 	// JSON prints one syncJSONDocument on Stdout and keeps everything else
 	// (summaries, prompts, per-job messages) on stderr, with no progress
 	// bar or terminal formatting.
-	JSON   bool
+	JSON bool
+	// Stdin is where --json mode reads its confirmation (nil: os.Stdin).
+	Stdin  io.Reader
 	Stdout io.Writer
 	// confirm replaces the interactive prompt (tests, --json).
 	confirm func(summary string) bool
@@ -269,13 +272,17 @@ func runSyncJobs(ctx context.Context, jobs []SyncJob, ropts syncRunOptions) (err
 			ropts.Stdout = os.Stdout
 		}
 		if ropts.confirm == nil {
-			ropts.confirm = (&stdinConfirm{in: bufio.NewReader(os.Stdin), err: os.Stderr}).confirm
+			in := ropts.Stdin
+			if in == nil {
+				in = os.Stdin
+			}
+			ropts.confirm = (&stdinConfirm{in: bufio.NewReader(in), err: os.Stderr}).confirm
 		}
 		// Written even when a job failed: the document is how a script
 		// learns which one, and why.
 		defer func() {
-			if werr := writeSyncJSON(ropts.Stdout, ropts.DryRun, reports); werr != nil && err == nil {
-				err = fmt.Errorf("write JSON report: %w", werr)
+			if werr := writeSyncJSON(ropts.Stdout, ropts.DryRun, reports); werr != nil {
+				err = errors.Join(err, fmt.Errorf("write JSON report: %w", werr))
 			}
 		}()
 	}

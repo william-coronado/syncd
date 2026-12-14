@@ -135,11 +135,21 @@ func RunFastTasksObserved(ctx context.Context, workers int, left, right *fs.Tree
 	// return here (on cancellation) still always closes jobs, and workers
 	// finishing still always closes errs - neither side can leave the other
 	// blocked forever.
+	// Tasks the feeder never handed out (cancelled first) are reported to
+	// onFailure here, as the workers report the ones they skip; the
+	// returned error is ctx's either way.
+	feederDone := make(chan struct{})
 	go func() {
+		defer close(feederDone)
 		defer close(jobs)
-		for _, task := range tasks {
+		for i, task := range tasks {
 			select {
 			case <-ctx.Done():
+				if onFailure != nil {
+					for _, t := range tasks[i:] {
+						onFailure(t, ctx.Err())
+					}
+				}
 				return
 			case jobs <- task:
 			}
@@ -157,6 +167,7 @@ func RunFastTasksObserved(ctx context.Context, workers int, left, right *fs.Tree
 			firstErr = err
 		}
 	}
+	<-feederDone
 
 	if progress != nil {
 		progress.Done()

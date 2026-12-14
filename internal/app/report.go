@@ -24,9 +24,11 @@ type JobReport struct {
 	Error string `json:"error,omitempty"`
 	// DryRun reports a preview: Actions were planned, nothing ran.
 	DryRun bool `json:"dry_run"`
-	// Executed reports that the planned actions were carried out (some
-	// may still have failed or been deferred). False for a dry run, a
-	// declined or refused run, and a run that failed before executing.
+	// Executed reports that execution of a non-empty plan began. Some
+	// actions may still have failed, been deferred, or (on cancellation)
+	// never started: each of those is in Failures or Deferred. False for
+	// a dry run, a plan with nothing to do, a declined or refused run,
+	// and a run that failed or was cancelled before executing.
 	Executed bool `json:"executed"`
 	// Counts is the number of planned actions per action name.
 	Counts map[string]int `json:"counts"`
@@ -113,6 +115,7 @@ func (r *JobReport) start(opts SyncOptions) {
 		r.Mode = string(reconcile.FastTwoWay)
 	}
 	r.DryRun = opts.DryRun
+	r.Status, r.Error, r.Executed, r.DeleteRefusal, r.FailedOperations = "", "", false, nil, 0
 	r.Counts = map[string]int{}
 	r.Actions, r.Conflicts, r.Unresolved = []ReportAction{}, []string{}, []string{}
 	r.Failures, r.Deferred = []ReportFailure{}, []ReportAction{}
@@ -247,6 +250,9 @@ func (r *JobReport) finish(err error) {
 	}
 	if err != nil {
 		r.Error = err.Error()
+	}
+	if len(r.Actions) == 0 {
+		r.Executed = false // nothing to carry out
 	}
 	if r.FailedOperations < len(r.Failures) {
 		r.FailedOperations = len(r.Failures)
