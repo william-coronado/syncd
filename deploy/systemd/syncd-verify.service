@@ -6,4 +6,10 @@ Type=oneshot
 # Replace the placeholder paths below with the real local root and mounted
 # SMB/remote share for this machine — same pair as syncd.service's
 # --local/--remote.
+#
+# `--hash` reconciles both ways, so it runs two-way jobs only: with
+# --left/--right and no --mode (as here) it means two-way. To verify jobs
+# from ~/.syncd.yaml instead, select a two-way one with --job NAME - a run
+# over the whole file is refused, before any job runs, if any job in it is
+# mirror or update.
 ExecStart=/usr/local/bin/syncd sync --hash --left /path/to/local --right /path/to/mounted/smb --yes

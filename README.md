@@ -62,7 +62,8 @@ Flags:
 - `--job` — run only this named job from the config file
 - `--config` — config file path (default `~/.syncd.yaml`)
 - `--hash` — use the robust, hash-based engine (same three-way reconciler as
-  `syncd watch`) instead of the fast size+mtime reconciler for this run
+  `syncd watch`) instead of the fast size+mtime reconciler for this run.
+  Two-way only: see "The `--hash` bridge" below
 - `--yes` — skip the interactive confirmation prompt (needed for unattended/
   scripted runs)
 - `--dry-run` — print the summary and exit without changing anything
@@ -106,6 +107,14 @@ same run through the robust, BLAKE3-hash-based three-way engine that
 fast reconciler's own job-state table. Use it for an occasional, more
 thorough verification pass, or when you don't trust size+mtime alone (e.g.
 after an interrupted run, a restore, or clock skew between machines).
+
+That engine always reconciles **both ways**, so `--hash` runs two-way jobs
+only. A standalone `syncd sync --left … --right … --hash` with no `--mode`
+means two-way. An explicit `--mode mirror` or `--mode update` with `--hash`,
+or a batch run with `--hash` that includes a mirror or update job, is
+refused before anything is read or changed: it would otherwise download
+right-only files and propagate deletions from either side, which a one-way
+job must never do. Drop `--hash` for a one-way sync.
 
 ### `syncd watch` — always-on daemon
 
@@ -463,6 +472,8 @@ service definition for the machine it runs on.
 - `deploy/systemd/syncd.timer` + `deploy/systemd/syncd-verify.service` —
   **optional**, install both together: a periodic `syncd sync --hash`
   verification pass, independent of the watch daemon's own deep scan.
+  Like any `--hash` run it is two-way only: keep it on `--left`/`--right`
+  (as shipped), or point it at a two-way config job with `--job NAME`.
 - `deploy/launchd/com.user.syncd.plist` — a launchd agent template.
 
 ### Updating installed machines: `deploy/deploy.sh`
