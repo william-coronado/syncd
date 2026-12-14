@@ -102,7 +102,7 @@ func RunFastTasksChecked(ctx context.Context, workers int, left, right *fs.Tree,
 				}
 				err := applyFastTaskChecked(left, right, task, trash, scan)
 				bytes := task.Size
-				if errors.Is(err, ErrDestinationChanged) {
+				if isDeferral(err) {
 					deferredMu.Lock()
 					deferred = append(deferred, task)
 					deferredMu.Unlock()
@@ -175,9 +175,9 @@ func applyFastTaskChecked(left, right *fs.Tree, task reconcile.FastTask, trash *
 	case reconcile.CopyR2L:
 		return copyFast(right, left, task.RelPath, leftFiles)
 	case reconcile.ConflictL2R:
-		return copyPreservingDestination(left, right, task.RelPath)
+		return copyPreservingDestination(left, right, task.RelPath, rightFiles)
 	case reconcile.ConflictR2L:
-		return copyPreservingDestination(right, left, task.RelPath)
+		return copyPreservingDestination(right, left, task.RelPath, leftFiles)
 	case reconcile.DeleteL:
 		return deleteFast(trash, left, task.RelPath, leftFiles)
 	case reconcile.DeleteR:
@@ -222,13 +222,23 @@ func deleteFast(trash *fs.Trash, tree *fs.Tree, rel string, files map[string]fs.
 	return asDeferral(trash.RemoveFrom(tree, rel, checkObserved(scanned)))
 }
 
-// asDeferral reports an entry that appeared or vanished since the scan as
-// ErrDestinationChanged: the next run plans against what is there now.
+// asDeferral reports a destination entry that appeared or vanished since
+// the scan as ErrDestinationChanged: the next run plans against what is
+// there now. A source that could not be opened stays an ordinary error.
 func asDeferral(err error) error {
-	if err != nil && !errors.Is(err, ErrDestinationChanged) && (errors.Is(err, os.ErrExist) || errors.Is(err, os.ErrNotExist)) {
+	if err != nil && !errors.Is(err, ErrDestinationChanged) && !errors.Is(err, fs.ErrSourceUnavailable) &&
+		(errors.Is(err, os.ErrExist) || errors.Is(err, os.ErrNotExist)) {
 		return fmt.Errorf("%w: %v", ErrDestinationChanged, err)
 	}
 	return err
+}
+
+// isDeferral reports whether err means the task changed nothing because
+// its destination changed since the scan. An error that also says the
+// destination was changed (a replacement published, the original kept
+// aside) is a real failure, never a deferral.
+func isDeferral(err error) bool {
+	return errors.Is(err, ErrDestinationChanged) && !errors.Is(err, fs.ErrOriginalRetained)
 }
 
 // moveFastFile moves a file within root from task.OldRelPath to
@@ -255,12 +265,14 @@ func moveFastFile(root *fs.Tree, task reconcile.FastTask, files map[string]fs.Fi
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("move source is not a regular file: %s", src)
 	}
+	var check fs.EntryCheck
 	if files != nil {
 		scanned, ok := files[task.OldRelPath]
 		if !ok {
 			return ErrDestinationChanged
 		}
-		if err := checkObserved(scanned)(root, src); err != nil {
+		check = checkObserved(scanned)
+		if err := check(root, src); err != nil {
 			return err
 		}
 	}
@@ -272,6 +284,9 @@ func moveFastFile(root *fs.Tree, task reconcile.FastTask, files map[string]fs.Fi
 			return err
 		}
 		if err := copyFunc(root, src, root, dst); err != nil {
+			if files != nil {
+				return asDeferral(err)
+			}
 			return err
 		}
 		// os.Remove, not os.RemoveAll: FastCompare only queues a move for
@@ -290,6 +305,17 @@ func moveFastFile(root *fs.Tree, task reconcile.FastTask, files map[string]fs.Fi
 			}
 			return nil
 		})
+	}
+	if check != nil {
+		// The rename moved whatever was at src then, which may not be the
+		// file checked above. Check what was actually moved (the rename keeps
+		// its identity) and put it back if it is not the scanned file.
+		if err := check(root, dst); err != nil {
+			if rerr := renameFunc(root, dst, root, src, true); rerr != nil {
+				return fmt.Errorf("moved %s to %s, but it changed since the scan and could not be moved back (%v): %w", src, dst, rerr, fs.ErrOriginalRetained)
+			}
+			return err
+		}
 	}
 	return nil
 }
@@ -315,14 +341,28 @@ var copyFunc = func(src *fs.Tree, srcRel string, dst *fs.Tree, dstRel string) er
 // "_conflict_<ts>" naming the robust engine uses) so the losing side of a
 // two-way conflict is kept rather than overwritten. If the copy fails, the
 // destination is put back.
-func copyPreservingDestination(srcRoot, dstRoot *fs.Tree, rel string) error {
+//
+// With dstFiles (the destination side's scan; nil: unchecked) the
+// destination must still be what the scan saw: absent stays absent (the
+// copy publishes exclusively), and a scanned file is checked after it is
+// renamed aside - the rename keeps its identity, so the check sees exactly
+// what was moved - and put back if it changed. Either change defers the
+// task with nothing altered.
+func copyPreservingDestination(srcRoot, dstRoot *fs.Tree, rel string, dstFiles map[string]fs.FileEntry) error {
 	src := filepath.FromSlash(rel)
 	dst := filepath.FromSlash(rel)
-	if _, err := dstRoot.Lstat(dst); err != nil {
-		if os.IsNotExist(err) {
-			return copyFunc(srcRoot, src, dstRoot, dst) // nothing to preserve
+	checked := dstFiles != nil
+	scanned, present := dstFiles[rel]
+	if checked && !present {
+		return asDeferral(copyFunc(srcRoot, src, dstRoot, dst))
+	}
+	if !checked {
+		if _, err := dstRoot.Lstat(dst); err != nil {
+			if os.IsNotExist(err) {
+				return copyFunc(srcRoot, src, dstRoot, dst) // nothing to preserve
+			}
+			return fmt.Errorf("stat conflict destination %s: %w", rel, err)
 		}
-		return fmt.Errorf("stat conflict destination %s: %w", rel, err)
 	}
 	conflictRel, err := findAvailableConflictInTrees(srcRoot, dstRoot, rel, timeNow().UTC())
 	if err != nil {
@@ -330,13 +370,29 @@ func copyPreservingDestination(srcRoot, dstRoot *fs.Tree, rel string) error {
 	}
 	preserved := filepath.FromSlash(conflictRel)
 	if err := renameFunc(dstRoot, dst, dstRoot, preserved, true); err != nil {
-		return fmt.Errorf("preserve conflicting %s: %w", rel, err)
+		err = fmt.Errorf("preserve conflicting %s: %w", rel, err)
+		if checked {
+			return asDeferral(err)
+		}
+		return err
+	}
+	restore := func(cause error) error {
+		if rerr := renameFunc(dstRoot, preserved, dstRoot, dst, true); rerr != nil {
+			return fmt.Errorf("%v (restore also failed, original kept at %s: %v): %w", cause, conflictRel, rerr, fs.ErrOriginalRetained)
+		}
+		return cause
+	}
+	if checked {
+		if err := checkObserved(scanned)(dstRoot, preserved); err != nil {
+			return restore(err)
+		}
 	}
 	if err := copyFunc(srcRoot, src, dstRoot, dst); err != nil {
-		if rerr := renameFunc(dstRoot, preserved, dstRoot, dst, true); rerr != nil {
-			return fmt.Errorf("copy %s after preserving conflict copy: %w (restore also failed, original kept at %s: %v)", rel, err, conflictRel, rerr)
+		err = fmt.Errorf("copy %s after preserving conflict copy: %w", rel, err)
+		if checked {
+			err = asDeferral(err)
 		}
-		return fmt.Errorf("copy %s after preserving conflict copy: %w", rel, err)
+		return restore(err)
 	}
 	return nil
 }
