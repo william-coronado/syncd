@@ -834,7 +834,9 @@ func stubUnmounted(t *testing.T, mountPoint string) {
 	orig := unmountedMountPoint
 	t.Cleanup(func() { unmountedMountPoint = orig })
 	unmountedMountPoint = func(path string) (string, error) {
-		if pathContainsOrEquals(mountPoint, path) {
+		// A plain lexical prefix test: the stub must not depend on the
+		// production overlap helpers, which change independently.
+		if rel, err := filepath.Rel(mountPoint, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return mountPoint, nil
 		}
 		return "", nil
