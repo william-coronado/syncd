@@ -29,7 +29,9 @@ var rootCmd = &cobra.Command{
 // Execute runs the root command; each subcommand registers itself in its own file's init().
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		if !errors.Is(err, errStatusAttention) { // status has said why
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(exitCode(err))
 	}
 }
@@ -49,6 +51,8 @@ func exitCode(err error) int {
 		return exitVerifyDifferences
 	case errors.Is(err, app.ErrVerifyUnreadable):
 		return exitVerifyUnreadable
+	case errors.Is(err, errStatusAttention):
+		return exitStatusAttention
 	default:
 		return 1
 	}

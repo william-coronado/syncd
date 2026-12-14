@@ -22,6 +22,10 @@ One cross-platform Go binary that merges two directory-sync tools:
 - **`syncd verify`** — read-only BLAKE3 comparison of two trees
   (`app.Verify`): no writes, no db, no lock, no trash. Exits 0 identical,
   4 differences, 5 unreadable, 1 could not run.
+- **`syncd status`** — read-only health of a watched pair (`app.Status`):
+  no lock, creates nothing. The daemon records `runtime.Health` in
+  `<pair>.status.json` beside its lock at the start and end of every
+  cycle (`watch.healthRecorder`); exits 0 healthy, 6 otherwise.
 - **`syncd approve-deletes`** — let a watch daemon run one cycle it refused
   for exceeding `--max-delete`.
 - **`syncd version`** (and `--version`) — the VCS revision, dirty flag, Go
@@ -188,7 +192,7 @@ remote view via `db.RemoteStatView`.
   (keep-both).
 - **State never syncs** (`app.ReservedStatePaths`, `fs.ReservedPath`): the
   default state dir, `watch`'s `--state-dir`, and every state file
-  (db + SQLite sidecars, log + `.old`, locks, approval/refusal files) that
+  (db + SQLite sidecars, log + `.old`, locks, approval/refusal/status files) that
   lies inside either root is reserved: `IgnoreMatcher.Reserve` excludes it
   before any rule (no `!` can re-include it), on both sides, in every scan
   and in the watcher. Keep new matcher call sites going through

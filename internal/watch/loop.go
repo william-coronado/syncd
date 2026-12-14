@@ -21,6 +21,11 @@ type LoopConfig struct {
 	RemotePoll time.Duration // full remote HashIfChanged cycle cadence (default 30s)
 	DeepScan   time.Duration // full-tree HashIfChanged safety net (default 1h)
 	Debounce   time.Duration // watcher batch window (default 500ms)
+	// HealthPath, if set, is where Run records its health for `syncd
+	// status` (runtime.Health); Health is the part the caller knows (roots,
+	// db and log paths).
+	HealthPath string
+	Health     runtime.Health
 }
 
 // Defaults substituted for a non-positive RemotePoll/DeepScan (see Run):
@@ -123,19 +128,38 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 
 	var mu sync.Mutex
 
+	healthBase := cfg.Health
+	healthBase.RemotePollSeconds = remotePoll.Seconds()
+	health := newHealthRecorder(cfg.HealthPath, healthBase, p.Logger)
+	defer health.stop()
+
 	// guardedCycle serializes cycles through mu, re-checks the remote canary
 	// first, and logs+skips fn on either a vanished canary or a cycle error
 	// - it never returns an error to the caller, since a single bad cycle
 	// must not stop the always-on loop. It reports whether fn ran and
-	// succeeded.
-	guardedCycle := func(fn func() error) bool {
+	// succeeded. kind ("full" or "scoped") and fn's outcome are recorded
+	// for `syncd status`.
+	guardedCycle := func(kind string, fn func() (cycleOutcome, error)) bool {
 		mu.Lock()
 		defer mu.Unlock()
+		health.begin(kind)
 		if err := runtime.CheckRemoteCanary(p.RemoteRoot); err != nil {
 			p.Logger.Error("watch: remote canary check failed, skipping cycle", map[string]any{"error": err.Error()})
+			health.end(runtime.CycleRemoteUnavailable, err, 0, 0)
 			return false
 		}
-		if err := fn(); err != nil {
+		out, err := fn()
+		switch {
+		case errors.Is(err, reconcile.ErrDeleteLimit):
+			health.end(runtime.CycleRefusedDeletes, err, out.failures, 0)
+		case err != nil:
+			health.end(runtime.CycleFailed, err, out.failures, out.conflicts)
+		case out.failures > 0:
+			health.end(runtime.CycleFailed, nil, out.failures, out.conflicts)
+		default:
+			health.end(runtime.CycleOK, nil, 0, out.conflicts)
+		}
+		if err != nil {
 			if errors.Is(err, reconcile.ErrDeleteLimit) {
 				// Not a failure to retry blindly: every cycle will be
 				// refused the same way until someone looks, so say how.
@@ -165,12 +189,12 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 	initialized := manifestInitialized(ctx, p)
 	fullCycle := func(policy fs.HashPolicy) {
 		failures := 0
-		ok := guardedCycle(func() error {
+		ok := guardedCycle("full", func() (cycleOutcome, error) {
 			cycleParams := p
 			cycleParams.Policy = policy
-			var err error
-			_, failures, err = app.RunRobustOnce(ctx, cycleParams)
-			return err
+			plan, n, err := app.RunRobustOnce(ctx, cycleParams)
+			failures = n
+			return cycleOutcome{failures: n, conflicts: countConflicts(plan, err)}, err
 		})
 		if !ok {
 			return
@@ -245,9 +269,11 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 				// The whole tree covers this batch's paths too.
 				fullCycle(fs.HashIfChanged)
 			} else {
-				guardedCycle(func() error {
-					_, err := ReconcilePaths(ctx, p, batch)
-					return err
+				guardedCycle("scoped", func() (cycleOutcome, error) {
+					sp := p
+					sp.Policy = fs.HashIfChanged
+					plan, n, err := app.RunRobustScoped(ctx, sp, batch)
+					return cycleOutcome{failures: n, conflicts: countConflicts(plan, err)}, err
 				})
 			}
 			if _, ok := batch[fs.IgnoreFileName]; ok {
@@ -322,4 +348,24 @@ func ignoreFileSignature(path string) string {
 		return "\x00absent"
 	}
 	return string(b)
+}
+
+// cycleOutcome is what guardedCycle records about a cycle that ran.
+type cycleOutcome struct {
+	failures, conflicts int
+}
+
+// countConflicts is how many conflicts plan resolved: none unless the
+// cycle got as far as executing (err nil).
+func countConflicts(plan reconcile.Plan, err error) int {
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, a := range plan.Actions {
+		if a.Type == reconcile.ActionConflict {
+			n++
+		}
+	}
+	return n
 }

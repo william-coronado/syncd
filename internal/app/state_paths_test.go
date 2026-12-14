@@ -11,6 +11,7 @@ import (
 
 	"syncd/internal/fs"
 	"syncd/internal/reconcile"
+	"syncd/internal/runtime"
 )
 
 func writeTestFile(t *testing.T, path, content string) {
@@ -542,4 +543,31 @@ func TestRunRobustScoped_StateUnderRemoteRootIgnoresBatchPaths(t *testing.T) {
 	assertExists(t, filepath.Join(remote, "doc.txt"))
 	assertAbsent(t, filepath.Join(remote, "st", "x.log"))
 	assertAbsent(t, filepath.Join(local, "st", "live.db"))
+}
+
+// The status file (and its temporary) live beside the lock, so a
+// --lock-path inside a root puts them there: they must not sync either.
+func TestRunWatch_ExcludesStatusFilesBesideLockInsideRoot(t *testing.T) {
+	isolatedHome(t)
+	local, remote := t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(remote, ".synclock"), "")
+	writeTestFile(t, filepath.Join(local, "doc.txt"), "doc")
+	err := RunWatch(context.Background(), WatchConfig{
+		LocalRoot: local, RemoteRoot: remote, StateDir: t.TempDir(), NoTrash: true,
+		LockPath: filepath.Join(local, "pair.lock"),
+	}, func(ctx context.Context, p RobustParams, matcher *fs.IgnoreMatcher, cfg WatchConfig) error {
+		if cfg.HealthPath != filepath.Join(local, "pair.status.json") {
+			t.Errorf("HealthPath = %s", cfg.HealthPath)
+		}
+		writeTestFile(t, cfg.HealthPath, "{}")
+		writeTestFile(t, runtime.HealthTempPath(cfg.HealthPath), "{}")
+		_, _, err := RunRobustOnce(ctx, p)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertExists(t, filepath.Join(remote, "doc.txt"))
+	assertAbsent(t, filepath.Join(remote, "pair.status.json"))
+	assertAbsent(t, filepath.Join(remote, "pair.status.json.tmp"))
 }
