@@ -127,8 +127,9 @@ remote view via `db.RemoteStatView`.
 
 ## Invariants & conventions (do not break)
 
-- Module path `syncd`; imports `syncd/internal/...`. Go **1.26.11** (1.26.4
-  had 25 standard-library advisories; keep `govulncheck` clean when bumping). Must build
+- Module path `syncd`; imports `syncd/internal/...`. Go **1.26.12** (1.26.4
+  had 25 standard-library advisories, 1.26.11 had GO-2026-7052; keep
+  `govulncheck` clean when bumping — CI fails on a reachable advisory). Must build
   darwin **and** linux.
 - **Canary filename is `.synclock`** — a wire-protocol name already deployed on
   remote shares. Never rename it.
