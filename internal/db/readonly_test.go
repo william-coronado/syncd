@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -33,6 +34,32 @@ func TestCountManifestReadOnly(t *testing.T) {
 	before, _ := os.ReadDir(filepath.Dir(path))
 	if n, err := CountManifestReadOnly(ctx, path); err != nil || n != 2 {
 		t.Fatalf("count after close = %d, %v", n, err)
+	}
+	after, _ := os.ReadDir(filepath.Dir(path))
+	if len(before) != len(after) {
+		t.Errorf("read created files: %d -> %d entries", len(before), len(after))
+	}
+}
+
+// A rollback-journal database (a filesystem without WAL) is read with
+// mode=ro and still creates nothing beside it.
+func TestCountManifestReadOnly_RollbackJournal(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "j.db")
+	h, err := sql.Open("sqlite", dsn(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Exec(`PRAGMA journal_mode=DELETE; CREATE TABLE file_manifest(path TEXT PRIMARY KEY); INSERT INTO file_manifest VALUES ('a')`); err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	if walDatabase(path) {
+		t.Fatal("a rollback-journal database read as WAL")
+	}
+	before, _ := os.ReadDir(filepath.Dir(path))
+	if n, err := CountManifestReadOnly(ctx, path); err != nil || n != 1 {
+		t.Fatalf("count = %d, %v", n, err)
 	}
 	after, _ := os.ReadDir(filepath.Dir(path))
 	if len(before) != len(after) {

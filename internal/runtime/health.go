@@ -54,33 +54,51 @@ type CycleInfo struct {
 	Kind     string    `json:"kind"`
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished,omitzero"`
-	// Result is one of CycleOK, CycleFailed, CycleRemoteUnavailable,
-	// CycleRefusedDeletes; empty while running.
+	// Result is one of CycleOK, CycleFailed, CycleIncomplete,
+	// CycleRemoteUnavailable, CycleRefusedDeletes; empty while running.
 	Result string `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
 	// FailedOperations is how many file or directory operations failed.
 	FailedOperations int `json:"failed_operations"`
+	// Unreadable is how many paths the scan could not read (the cycle
+	// could not vouch for them; see the log).
+	Unreadable int `json:"unreadable,omitempty"`
 }
 
 // Cycle results.
 const (
-	CycleOK                = "ok"
-	CycleFailed            = "failed"
+	CycleOK     = "ok"
+	CycleFailed = "failed"
+	// CycleIncomplete: no error, but some paths could not be read.
+	CycleIncomplete        = "incomplete"
 	CycleRemoteUnavailable = "remote_unavailable"
 	CycleRefusedDeletes    = "refused_deletes"
 )
 
 // WriteHealth replaces path with h, atomically (path+".tmp", then rename)
 // and readable only by the user. Only the daemon holding the pair's lock
-// writes it, so the fixed temporary name cannot collide.
+// writes it. The temporary is created afresh and exclusively, so a link
+// planted at its name is removed, never written through.
 func WriteHealth(path string, h Health) error {
 	b, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err
 	}
 	tmp := HealthTempPath(path)
-	if err := os.WriteFile(tmp, append(b, '\n'), stateFileMode); err != nil {
+	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("write health: %w", err)
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, stateFileMode)
+	if err != nil {
+		return fmt.Errorf("write health: %w", err)
+	}
+	_, werr := f.Write(append(b, '\n'))
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write health: %w", werr)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
@@ -114,4 +132,20 @@ func ProcessAlive(pid int) bool {
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// DaemonAlive reports whether the daemon that recorded h is still running:
+// its pid exists and that process started no later than h.Started, so a
+// pid reused by a later process does not count. If the process's start
+// time cannot be read, a live pid is taken as the daemon.
+func DaemonAlive(h Health) bool {
+	if !ProcessAlive(h.PID) {
+		return false
+	}
+	start, err := processStartTime(h.PID)
+	if err != nil || h.Started.IsZero() {
+		return true
+	}
+	// A little slack: the daemon records Started just after it starts.
+	return !start.After(h.Started.Add(2 * time.Second))
 }

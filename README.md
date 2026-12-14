@@ -334,15 +334,18 @@ syncd status --local ~/dev --remote /Volumes/dev --json
 
 Shows the health of the pair a `watch` daemon keeps in sync: whether the
 daemon is running, when both trees were last known to be in sync (the last
-whole-tree cycle with no error and no failed operation), the last cycle's
+whole-tree cycle with no error, no failed operation and no unreadable
+path; kept across daemon restarts), the last cycle's
 result and any failed operations, how many files are tracked, whether the
-remote and its `.synclock` canary can be read now, conflicts resolved
-since the daemon started, and any delete plan it refused. Pass the
+remote and its `.synclock` canary can be read now, conflicts (none are
+ever left unresolved: watch keeps both versions; the count resolved since
+the daemon started is shown), and any delete plan it refused. Pass the
 daemon's `--state-dir`/`--db-path`/`--lock-path` if it was given them.
 
 It is read-only: it takes no lock, so it works while the daemon runs, and
 it creates nothing (not even the state directory) and changes no tree or
-history. The daemon records its health in `sync-roots-<pair>.status.json`
+history, and it reads the manifest named by its own flags, never a path
+taken from the health file. The daemon records its health in `sync-roots-<pair>.status.json`
 beside its lock at the start and end of every cycle; `status` reads that
 file, the manifest (read-only) and any refusal record.
 
@@ -351,11 +354,11 @@ The state is the first of these that applies:
 | State | Meaning |
 |---|---|
 | `never_synced` | no manifest and no recorded daemon status |
-| `unknown` | a manifest but no recorded status (a daemon from before `status` existed, or other state locations), or no whole-tree cycle has finished yet |
-| `not_running` | the daemon stopped, or its process is gone without a clean stop |
+| `unknown` | a manifest but no recorded status (a daemon from before `status` existed, or other state locations), no whole-tree cycle has succeeded yet, or the refusal record is unreadable |
+| `not_running` | the daemon stopped, or its process is gone without a clean stop (a reused pid is recognised by its start time) |
 | `remote_unavailable` | the remote or its canary cannot be read now, or could not at the last cycle |
-| `refused_deletes` | cycles are refused for exceeding `--max-delete`; see `approve-deletes` |
-| `failing` | the last cycle failed or had failed operations (details in the log) |
+| `refused_deletes` | cycles are refused for exceeding `--max-delete`, and no whole-tree cycle has succeeded since; see `approve-deletes` |
+| `failing` | the last cycle failed, had failed operations, or could not read some paths (details in the log) |
 | `stale` | the daemon is running but idle and silent for over 3 remote polls + 1 min |
 | `healthy` | the last cycle succeeded |
 

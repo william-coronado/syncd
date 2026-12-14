@@ -188,7 +188,7 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 		return err
 	}
 	cfg.HealthPath = paths.HealthPath
-	cfg.Health = runtime.Health{LocalRoot: cfg.LocalRoot, RemoteRoot: cfg.RemoteRoot, DBPath: paths.DBPath, LogPath: paths.LogPath}
+	cfg.Health = runtime.Health{LocalRoot: cfg.LocalRoot, RemoteRoot: cfg.RemoteRoot, DBPath: absOrRaw(paths.DBPath), LogPath: absOrRaw(paths.LogPath)}
 	if len(reserved) > 0 {
 		logger.Printf("syncd watch: state inside a root is excluded from sync: %s", reservedList(reserved))
 	}

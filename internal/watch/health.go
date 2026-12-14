@@ -24,6 +24,10 @@ func newHealthRecorder(path string, base runtime.Health, logger *runtime.Logger)
 		return nil
 	}
 	r := &healthRecorder{path: path, h: base, logger: logger, now: time.Now}
+	// A restart does not forget when the pair was last known in sync.
+	if prev, err := runtime.ReadHealth(path); err == nil && prev.LocalRoot == base.LocalRoot && prev.RemoteRoot == base.RemoteRoot {
+		r.h.LastFullSuccess = prev.LastFullSuccess
+	}
 	r.h.PID = os.Getpid()
 	r.h.Started = r.now()
 	r.write()
@@ -47,9 +51,8 @@ func (r *healthRecorder) begin(kind string) {
 	r.write()
 }
 
-// end records how the running cycle ended. conflicts is how many conflicts
-// it resolved.
-func (r *healthRecorder) end(result string, err error, failures, conflicts int) {
+// end records how the running cycle ended.
+func (r *healthRecorder) end(result string, err error, out cycleOutcome) {
 	if r == nil {
 		return
 	}
@@ -59,22 +62,22 @@ func (r *healthRecorder) end(result string, err error, failures, conflicts int) 
 	}
 	c.Finished = r.now()
 	c.Result = result
-	c.FailedOperations = failures
+	c.FailedOperations = out.failures
+	c.Unreadable = out.unreadable
 	if err != nil {
 		c.Error = err.Error()
 	}
 	r.h.CycleRunning = nil
 	r.h.LastCycle = &c
-	r.h.ConflictsResolved += conflicts
-	switch result {
-	case runtime.CycleRemoteUnavailable:
+	r.h.ConflictsResolved += out.conflicts
+	if result == runtime.CycleRemoteUnavailable {
 		r.h.RemoteAvailable = false
 		r.h.RemoteError = c.Error
-	default:
+	} else {
 		r.h.RemoteAvailable = true
 		r.h.RemoteError = ""
 	}
-	if result == runtime.CycleOK && failures == 0 {
+	if result == runtime.CycleOK {
 		r.h.ConsecutiveFailures = 0
 		if c.Kind == "full" {
 			t := c.Finished
@@ -83,6 +86,16 @@ func (r *healthRecorder) end(result string, err error, failures, conflicts int) 
 	} else {
 		r.h.ConsecutiveFailures++
 	}
+	r.write()
+}
+
+// abandon forgets the running cycle without recording an outcome (it was
+// cut short by shutdown).
+func (r *healthRecorder) abandon() {
+	if r == nil {
+		return
+	}
+	r.h.CycleRunning = nil
 	r.write()
 }
 

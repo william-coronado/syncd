@@ -145,19 +145,22 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 		health.begin(kind)
 		if err := runtime.CheckRemoteCanary(p.RemoteRoot); err != nil {
 			p.Logger.Error("watch: remote canary check failed, skipping cycle", map[string]any{"error": err.Error()})
-			health.end(runtime.CycleRemoteUnavailable, err, 0, 0)
+			health.end(runtime.CycleRemoteUnavailable, err, cycleOutcome{})
 			return false
 		}
 		out, err := fn()
 		switch {
+		case ctx.Err() != nil:
+			// Cut short by shutdown: not an outcome to report.
+			health.abandon()
 		case errors.Is(err, reconcile.ErrDeleteLimit):
-			health.end(runtime.CycleRefusedDeletes, err, out.failures, 0)
-		case err != nil:
-			health.end(runtime.CycleFailed, err, out.failures, out.conflicts)
-		case out.failures > 0:
-			health.end(runtime.CycleFailed, nil, out.failures, out.conflicts)
+			health.end(runtime.CycleRefusedDeletes, err, out)
+		case err != nil || out.failures > 0:
+			health.end(runtime.CycleFailed, err, out)
+		case out.unreadable > 0:
+			health.end(runtime.CycleIncomplete, nil, out)
 		default:
-			health.end(runtime.CycleOK, nil, 0, out.conflicts)
+			health.end(runtime.CycleOK, nil, out)
 		}
 		if err != nil {
 			if errors.Is(err, reconcile.ErrDeleteLimit) {
@@ -190,11 +193,10 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 	fullCycle := func(policy fs.HashPolicy) {
 		failures := 0
 		ok := guardedCycle("full", func() (cycleOutcome, error) {
-			cycleParams := p
-			cycleParams.Policy = policy
-			plan, n, err := app.RunRobustOnce(ctx, cycleParams)
-			failures = n
-			return cycleOutcome{failures: n, conflicts: countConflicts(plan, err)}, err
+			cycleParams, out := observedCycle(p, policy)
+			_, n, err := app.RunRobustOnce(ctx, cycleParams)
+			failures, out.failures = n, n
+			return *out, err
 		})
 		if !ok {
 			return
@@ -270,10 +272,10 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 				fullCycle(fs.HashIfChanged)
 			} else {
 				guardedCycle("scoped", func() (cycleOutcome, error) {
-					sp := p
-					sp.Policy = fs.HashIfChanged
-					plan, n, err := app.RunRobustScoped(ctx, sp, batch)
-					return cycleOutcome{failures: n, conflicts: countConflicts(plan, err)}, err
+					sp, out := observedCycle(p, fs.HashIfChanged)
+					_, n, err := app.RunRobustScoped(ctx, sp, batch)
+					out.failures = n
+					return *out, err
 				})
 			}
 			if _, ok := batch[fs.IgnoreFileName]; ok {
@@ -352,20 +354,28 @@ func ignoreFileSignature(path string) string {
 
 // cycleOutcome is what guardedCycle records about a cycle that ran.
 type cycleOutcome struct {
-	failures, conflicts int
+	// failures: failed operations; conflicts: conflicts resolved (both
+	// versions kept) by actions that completed; unreadable: paths the scan
+	// could not read, so the cycle could not vouch for them.
+	failures, conflicts, unreadable int
 }
 
-// countConflicts is how many conflicts plan resolved: none unless the
-// cycle got as far as executing (err nil).
-func countConflicts(plan reconcile.Plan, err error) int {
-	if err != nil {
-		return 0
-	}
-	n := 0
-	for _, a := range plan.Actions {
+// observedCycle is p with policy and the callbacks that fill the
+// returned outcome. They run on the cycle's own goroutine.
+func observedCycle(p app.RobustParams, policy fs.HashPolicy) (app.RobustParams, *cycleOutcome) {
+	out := &cycleOutcome{}
+	p.Policy = policy
+	p.OnActionDone = func(a reconcile.Action) {
 		if a.Type == reconcile.ActionConflict {
-			n++
+			out.conflicts++
 		}
 	}
-	return n
+	p.OnScanIssues = func(_ string, issues []fs.ScanIssue) {
+		for _, is := range issues {
+			if app.UnreadableScanIssue(is.Reason) {
+				out.unreadable++
+			}
+		}
+	}
+	return p, out
 }

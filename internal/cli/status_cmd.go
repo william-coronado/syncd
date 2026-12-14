@@ -77,7 +77,8 @@ func printStatus(w io.Writer, r app.StatusReport, now time.Time) {
 		return fmt.Sprintf("%s (%s ago)", t.Local().Format("2006-01-02 15:04:05"), now.Sub(*t).Round(time.Second))
 	}
 	p("%s <-> %s\n", displayName(r.Local), displayName(r.Remote))
-	p("state:        %s - %s\n", r.State, r.Summary)
+	q := displayName // every recorded string may hold control characters
+	p("state:        %s - %s\n", r.State, q(r.Summary))
 	switch {
 	case !r.Daemon.Recorded:
 		p("daemon:       no status recorded\n")
@@ -89,7 +90,7 @@ func printStatus(w io.Writer, r app.StatusReport, now time.Time) {
 	if r.RemoteAvailable {
 		p("remote:       available\n")
 	} else {
-		p("remote:       unavailable: %s\n", r.RemoteError)
+		p("remote:       unavailable: %s\n", q(r.RemoteError))
 	}
 	p("last in sync: %s\n", when(r.LastFullSuccess))
 	if c := r.LastCycle; c != nil {
@@ -97,9 +98,12 @@ func printStatus(w io.Writer, r app.StatusReport, now time.Time) {
 		if c.FailedOperations > 0 {
 			p(", %d failed operation(s)", c.FailedOperations)
 		}
+		if c.Unreadable > 0 {
+			p(", %d unreadable path(s)", c.Unreadable)
+		}
 		p("\n")
 		if c.Error != "" {
-			p("              %s\n", c.Error)
+			p("              %s\n", q(c.Error))
 		}
 	}
 	if c := r.CycleRunning; c != nil {
@@ -109,18 +113,24 @@ func printStatus(w io.Writer, r app.StatusReport, now time.Time) {
 	case r.TrackedFiles != nil:
 		p("tracked:      %d file(s)\n", *r.TrackedFiles)
 	case r.TrackedError != "":
-		p("tracked:      unknown (%s)\n", r.TrackedError)
+		p("tracked:      unknown (%s)\n", q(r.TrackedError))
 	default:
 		p("tracked:      none (no manifest)\n")
 	}
-	if r.Daemon.Recorded {
-		p("conflicts:    %d resolved by keeping both versions since the daemon started\n", r.ConflictsResolved)
+	if r.UnresolvedConflicts != nil {
+		p("conflicts:    %d unresolved; %d resolved by keeping both versions since the daemon started\n", *r.UnresolvedConflicts, r.ConflictsResolved)
+	}
+	if r.RefusalError != "" {
+		p("refused:      record unreadable: %s\n", q(r.RefusalError))
 	}
 	if d := r.RefusedDeletes; d != nil {
 		p("refused:      %s: %d local and %d remote deletion(s) of %d tracked; run 'syncd approve-deletes' to review\n",
 			d.Time.Local().Format("2006-01-02 15:04:05"), d.Local, d.Remote, d.Tracked)
 	}
-	p("log:          %s\n", r.LogPath)
+	if r.DaemonDBPath != "" {
+		p("note:         the daemon recorded using %s; pass it as --db-path to read that manifest\n", q(r.DaemonDBPath))
+	}
+	p("log:          %s\n", q(r.LogPath))
 }
 
 func init() {

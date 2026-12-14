@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -51,20 +52,30 @@ type StatusReport struct {
 	RemoteError     string `json:"remote_error,omitempty"`
 
 	// LastFullSuccess is when a whole-tree cycle last finished cleanly.
-	LastFullSuccess *time.Time             `json:"last_full_success,omitempty"`
-	LastCycle       *runtime.CycleInfo     `json:"last_cycle,omitempty"`
-	CycleRunning    *runtime.CycleInfo     `json:"cycle_running,omitempty"`
-	TrackedFiles    *int                   `json:"tracked_files,omitempty"`
-	TrackedError    string                 `json:"tracked_error,omitempty"`
-	RefusedDeletes  *runtime.DeleteRefusal `json:"refused_deletes,omitempty"`
+	LastFullSuccess *time.Time         `json:"last_full_success,omitempty"`
+	LastCycle       *runtime.CycleInfo `json:"last_cycle,omitempty"`
+	CycleRunning    *runtime.CycleInfo `json:"cycle_running,omitempty"`
+	// ManifestExists: the pair has a manifest (a baseline, even if it
+	// tracks no files yet).
+	ManifestExists bool                   `json:"manifest_exists"`
+	TrackedFiles   *int                   `json:"tracked_files,omitempty"`
+	TrackedError   string                 `json:"tracked_error,omitempty"`
+	RefusedDeletes *runtime.DeleteRefusal `json:"refused_deletes,omitempty"`
+	// RefusalError: a refusal record exists but could not be read.
+	RefusalError string `json:"refusal_error,omitempty"`
 	// FailedOperations is the last cycle's failed file and directory
 	// operations (transfers, deletes, directory changes).
 	FailedOperations    int `json:"failed_operations"`
 	ConsecutiveFailures int `json:"consecutive_failures"`
 	// ConflictsResolved is how many conflicts the running daemon has
-	// resolved by keeping both versions. The watch engine leaves none
-	// unresolved: each is a "_conflict_" copy on both sides.
-	ConflictsResolved int `json:"conflicts_resolved"`
+	// resolved by keeping both versions. UnresolvedConflicts is always 0
+	// when known: the watch engine resolves every conflict that way, as a
+	// "_conflict_" copy on both sides (nil when no status is recorded).
+	ConflictsResolved   int  `json:"conflicts_resolved"`
+	UnresolvedConflicts *int `json:"unresolved_conflicts,omitempty"`
+	// DaemonDBPath is the manifest the daemon recorded using, when it is
+	// not the one status read (pass it as --db-path to read that one).
+	DaemonDBPath string `json:"daemon_db_path,omitempty"`
 
 	HealthPath string `json:"health_path"`
 	DBPath     string `json:"db_path"`
@@ -127,7 +138,7 @@ func Status(ctx context.Context, opts StatusOptions) (StatusReport, error) {
 		rep.Daemon.Recorded = true
 		rep.Daemon.PID = health.PID
 		rep.Daemon.Started, rep.Daemon.Heartbeat, rep.Daemon.Stopped = timePtr(health.Started), timePtr(health.Heartbeat), health.Stopped
-		running := health.Stopped == nil && runtime.ProcessAlive(health.PID)
+		running := health.Stopped == nil && runtime.DaemonAlive(health)
 		rep.Daemon.Running = &running
 		poll := time.Duration(health.RemotePollSeconds * float64(time.Second))
 		rep.Daemon.Stale = running && health.CycleRunning == nil && now().Sub(health.Heartbeat) > staleAfter(poll)
@@ -136,30 +147,36 @@ func Status(ctx context.Context, opts StatusOptions) (StatusReport, error) {
 			rep.FailedOperations = health.LastCycle.FailedOperations
 		}
 		rep.ConsecutiveFailures, rep.ConflictsResolved = health.ConsecutiveFailures, health.ConflictsResolved
-		if health.DBPath != "" && opts.DBPath == "" {
-			rep.DBPath = health.DBPath // what the daemon really uses
-		}
-		if health.LogPath != "" && opts.LogPath == "" {
-			rep.LogPath = health.LogPath
+		zero := 0
+		rep.UnresolvedConflicts = &zero
+		// The paths status reads come from its own flags, never from the
+		// health file: it only notes a mismatch.
+		if health.DBPath != "" && filepath.Clean(health.DBPath) != filepath.Clean(rep.DBPath) {
+			rep.DaemonDBPath = health.DBPath
 		}
 	case !errors.Is(herr, os.ErrNotExist):
 		return StatusReport{}, herr
 	}
 
 	if n, err := db.CountManifestReadOnly(ctx, rep.DBPath); err == nil {
-		rep.TrackedFiles = &n
+		rep.TrackedFiles, rep.ManifestExists = &n, true
 	} else if !errors.Is(err, os.ErrNotExist) {
-		rep.TrackedError = err.Error()
+		rep.TrackedError, rep.ManifestExists = err.Error(), true
 	}
 
-	if r, err := runtime.ReadDeleteRefusal(paths.RefusalPath); err == nil {
-		// Only one not superseded by a successful cycle since.
-		if rep.LastCycle == nil || rep.LastCycle.Result != runtime.CycleOK || rep.LastCycle.Finished.Before(r.Time) {
+	// A refusal stands until a whole-tree cycle succeeds after it: a
+	// scoped cycle does not replan the refused deletions.
+	r, err := runtime.ReadDeleteRefusal(paths.RefusalPath)
+	switch {
+	case err == nil:
+		if rep.LastFullSuccess == nil || !rep.LastFullSuccess.After(r.Time) {
 			rep.RefusedDeletes = &r
 		}
+	case !errors.Is(err, runtime.ErrNoDeleteRefusal):
+		rep.RefusalError = err.Error()
 	}
 
-	if err := runtime.CheckRemoteCanary(remote); err != nil {
+	if err := checkCanaryReadable(remote); err != nil {
 		rep.RemoteError = err.Error()
 	} else {
 		rep.RemoteAvailable = true
@@ -172,9 +189,8 @@ func Status(ctx context.Context, opts StatusOptions) (StatusReport, error) {
 // judgeStatus picks the pair's state: the first that applies, in order of
 // what most needs attention.
 func judgeStatus(r StatusReport, now time.Time) (PairState, string) {
-	tracked := r.TrackedFiles != nil && *r.TrackedFiles > 0
 	switch {
-	case !r.Daemon.Recorded && !tracked && r.TrackedError == "":
+	case !r.Daemon.Recorded && !r.ManifestExists:
 		return StateNeverSynced, "no watch daemon has synced this pair yet (no manifest, no recorded status)"
 	case !r.Daemon.Recorded:
 		return StateUnknown, "the pair has a manifest but no recorded daemon status (no daemon has run since status recording was added, or it runs with other --state-dir/--lock-path)"
@@ -187,8 +203,12 @@ func judgeStatus(r StatusReport, now time.Time) (PairState, string) {
 		return StateRemoteUnavailable, "the remote is not available now: " + r.RemoteError
 	case r.LastCycle != nil && r.LastCycle.Result == runtime.CycleRemoteUnavailable:
 		return StateRemoteUnavailable, "the remote was not available at the last cycle: " + r.LastCycle.Error
+	case r.RefusalError != "":
+		return StateUnknown, "the refused-deletes record could not be read: " + r.RefusalError
 	case r.RefusedDeletes != nil:
 		return StateRefusedDeletes, fmt.Sprintf("cycles are refused: they would delete %d local and %d remote file(s), over --max-delete; run 'syncd approve-deletes' to review", r.RefusedDeletes.Local, r.RefusedDeletes.Remote)
+	case r.LastCycle != nil && r.LastCycle.Result == runtime.CycleIncomplete:
+		return StateFailing, fmt.Sprintf("the last cycle could not read %d path(s), so it could not confirm them in sync; see the log", r.LastCycle.Unreadable)
 	case r.LastCycle != nil && r.LastCycle.Result != runtime.CycleOK:
 		msg := "the last cycle failed"
 		if r.LastCycle.Error != "" {
@@ -202,7 +222,7 @@ func judgeStatus(r StatusReport, now time.Time) (PairState, string) {
 		return StateStale, "the daemon is running but has not recorded a cycle since " + r.Daemon.Heartbeat.Local().Format(time.RFC3339)
 	case r.LastFullSuccess == nil:
 		if r.CycleRunning != nil {
-			return StateHealthy, "the daemon is running its first whole-tree cycle"
+			return StateUnknown, "the daemon is running, but no whole-tree cycle has succeeded yet (one is in progress)"
 		}
 		return StateUnknown, "the daemon is running but has not completed a whole-tree cycle yet"
 	}
@@ -227,4 +247,21 @@ func timePtr(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// checkCanaryReadable is runtime.CheckRemoteCanary, also reading the
+// canary: a share that lists it but cannot be read is not available.
+func checkCanaryReadable(remote string) error {
+	if err := runtime.CheckRemoteCanary(remote); err != nil {
+		return err
+	}
+	f, err := os.Open(filepath.Join(remote, ".synclock"))
+	if err != nil {
+		return fmt.Errorf("remote canary not readable: %w", err)
+	}
+	defer f.Close()
+	if _, err := f.Read(make([]byte, 1)); err != nil && err != io.EOF {
+		return fmt.Errorf("remote canary not readable: %w", err)
+	}
+	return nil
 }

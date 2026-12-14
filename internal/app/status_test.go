@@ -51,7 +51,7 @@ func (f *statusFixture) writeHealth(t *testing.T, mod func(*runtime.Health)) {
 	ok := f.now.Add(-time.Minute)
 	h := runtime.Health{
 		PID: os.Getpid(), LocalRoot: f.local, RemoteRoot: f.remote, DBPath: f.paths.DBPath, LogPath: f.paths.LogPath,
-		RemotePollSeconds: 30, Started: f.now.Add(-time.Hour), Heartbeat: f.now.Add(-10 * time.Second),
+		RemotePollSeconds: 30, Started: f.now, Heartbeat: f.now.Add(-10 * time.Second),
 		LastFullSuccess: &ok, RemoteAvailable: true,
 		LastCycle: &runtime.CycleInfo{Kind: "full", Started: ok.Add(-time.Second), Finished: ok, Result: runtime.CycleOK},
 	}
@@ -159,6 +159,27 @@ func TestStatus_States(t *testing.T) {
 		{"stale heartbeat", func(t *testing.T, f *statusFixture) {
 			f.writeHealth(t, func(h *runtime.Health) { h.Heartbeat = f.now.Add(-10 * time.Minute) })
 		}, StateStale},
+		{"first cycle still running", func(t *testing.T, f *statusFixture) {
+			f.writeHealth(t, func(h *runtime.Health) {
+				h.LastFullSuccess, h.LastCycle = nil, nil
+				h.CycleRunning = &runtime.CycleInfo{Kind: "full", Started: f.now}
+			})
+		}, StateUnknown},
+		{"incomplete cycle", func(t *testing.T, f *statusFixture) {
+			f.writeHealth(t, func(h *runtime.Health) {
+				h.LastCycle = &runtime.CycleInfo{Kind: "full", Finished: f.now, Result: runtime.CycleIncomplete, Unreadable: 2}
+			})
+		}, StateFailing},
+		{"empty manifest without daemon status", func(t *testing.T, f *statusFixture) { f.writeManifest(t, 0) }, StateUnknown},
+		{"unreadable refusal record", func(t *testing.T, f *statusFixture) {
+			f.writeHealth(t, nil)
+			writeTestFile(t, f.paths.RefusalPath, "{not json")
+		}, StateUnknown},
+		{"pid reused by a later process", func(t *testing.T, f *statusFixture) {
+			// The live pid (this test) started after the recorded daemon
+			// did, so it is some later process, not the daemon.
+			f.writeHealth(t, func(h *runtime.Health) { h.Started = f.now.Add(-24 * 365 * time.Hour) })
+		}, StateNotRunning},
 		{"long cycle is not stale", func(t *testing.T, f *statusFixture) {
 			f.writeHealth(t, func(h *runtime.Health) {
 				h.Heartbeat = f.now.Add(-10 * time.Minute)
@@ -219,5 +240,65 @@ func TestStatus_RemoteUnavailableBeforeRefusal(t *testing.T) {
 	os.Remove(filepath.Join(f.remote, ".synclock"))
 	if rep := f.status(t); rep.State != StateRemoteUnavailable || rep.RefusedDeletes == nil {
 		t.Errorf("state = %s, refusal %v", rep.State, rep.RefusedDeletes)
+	}
+}
+
+// A refusal stands until a whole-tree cycle succeeds after it: neither a
+// later scoped success nor an earlier full success clears it.
+func TestStatus_RefusalNeedsLaterFullSuccess(t *testing.T) {
+	f := newStatusFixture(t)
+	if err := os.MkdirAll(f.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	refused := f.now.Add(-time.Minute)
+	if err := runtime.WriteDeleteRefusal(f.paths.RefusalPath, runtime.DeleteRefusal{Time: refused, Local: 7}); err != nil {
+		t.Fatal(err)
+	}
+	before := refused.Add(-time.Minute)
+	f.writeHealth(t, func(h *runtime.Health) {
+		h.LastFullSuccess = &before
+		h.LastCycle = &runtime.CycleInfo{Kind: "scoped", Finished: f.now, Result: runtime.CycleOK}
+	})
+	if rep := f.status(t); rep.State != StateRefusedDeletes {
+		t.Errorf("after a scoped success: %s", rep.State)
+	}
+	after := f.now
+	f.writeHealth(t, func(h *runtime.Health) {
+		h.LastFullSuccess = &after
+		h.LastCycle = &runtime.CycleInfo{Kind: "scoped", Finished: f.now, Result: runtime.CycleFailed, Error: "x"}
+	})
+	if rep := f.status(t); rep.RefusedDeletes != nil {
+		t.Errorf("a refusal superseded by a full success came back: %+v", rep.RefusedDeletes)
+	}
+}
+
+// Status reads the manifest its own flags name, never one the health
+// file points at; a mismatch is only noted.
+func TestStatus_IgnoresRecordedDBPath(t *testing.T) {
+	f := newStatusFixture(t)
+	f.writeManifest(t, 2)
+	f.writeHealth(t, func(h *runtime.Health) { h.DBPath = "/elsewhere/evil.db" })
+	rep := f.status(t)
+	if rep.DBPath != f.paths.DBPath || rep.TrackedFiles == nil || *rep.TrackedFiles != 2 || rep.DaemonDBPath != "/elsewhere/evil.db" {
+		t.Errorf("report = %+v", rep)
+	}
+	if rep.UnresolvedConflicts == nil || *rep.UnresolvedConflicts != 0 {
+		t.Errorf("unresolved conflicts = %v", rep.UnresolvedConflicts)
+	}
+}
+
+func TestStatus_UnreadableCanary(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads unreadable files")
+	}
+	f := newStatusFixture(t)
+	f.writeHealth(t, nil)
+	canary := filepath.Join(f.remote, ".synclock")
+	if err := os.Chmod(canary, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(canary, 0o644) })
+	if rep := f.status(t); rep.RemoteAvailable || rep.State != StateRemoteUnavailable {
+		t.Errorf("report = %+v", rep)
 	}
 }
