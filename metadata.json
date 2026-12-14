@@ -1,0 +1,57 @@
+{
+  "cli_version": "0.14.0",
+  "checkpoint_id": "01M9T647V1KPT07FQ23KWQJE4P",
+  "strategy": "manual-commit",
+  "branch": "wcorona/wil-15-syncd-status",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "CLAUDE.md",
+    "README.md",
+    "internal/app/state_paths_test.go",
+    "internal/app/status.go",
+    "internal/app/status_test.go",
+    "internal/app/watch_run.go",
+    "internal/cli/root.go",
+    "internal/cli/status_cmd.go",
+    "internal/cli/status_cmd_test.go",
+    "internal/cli/watch_cmd.go",
+    "internal/db/readonly.go",
+    "internal/db/readonly_test.go",
+    "internal/runtime/health.go",
+    "internal/runtime/health_test.go",
+    "internal/runtime/paths.go",
+    "internal/watch/health.go",
+    "internal/watch/health_test.go",
+    "internal/watch/loop.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 102,
+    "cache_creation_tokens": 469425,
+    "cache_read_tokens": 9862572,
+    "output_tokens": 46016,
+    "api_call_count": 51
+  },
+  "redaction": {
+    "replacements": 87,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 107,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
