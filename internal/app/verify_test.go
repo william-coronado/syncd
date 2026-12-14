@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,37 +10,6 @@ import (
 	"testing"
 	"time"
 )
-
-// treeSnapshot records every entry under root (path, mode, size, mtime and
-// content), to prove a command changed nothing.
-func treeSnapshot(t *testing.T, root string) map[string]string {
-	t.Helper()
-	snap := map[string]string{}
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			snap[p] = "error: " + err.Error()
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		entry := info.Mode().String() + " " + info.ModTime().Format(time.RFC3339Nano)
-		if info.Mode().IsRegular() {
-			if b, err := os.ReadFile(p); err == nil {
-				entry += " " + string(b)
-			} else {
-				entry += " unreadable"
-			}
-		}
-		snap[p] = entry
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return snap
-}
 
 func verifyPair(t *testing.T) (left, right string) {
 	t.Helper()
