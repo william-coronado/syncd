@@ -202,6 +202,23 @@ that exact text, so keep the message stable, along with the service names
 Run it from a clean `main`: `deploy/deploy.sh --test`. Options: `--list`,
 `--local-only`, `--remote-only`, `--no-restart`, `--no-wait`.
 
+## Issue tracking
+
+Track all work in the [syncd Linear project](https://linear.app/william-overdrive/project/syncd-b9100999a1c3/)
+(team `WIL`). Check for an existing issue before filing a new one; if a
+duplicate slips through, keep the older one and mark the newer as its
+duplicate.
+
+- Use `Bug` for incorrect behaviour. Include the command, `syncd version`
+  output if available, OS, storage type, steps to reproduce, and expected
+  and actual results. Remove sensitive paths and credentials.
+- Use `Improvement` for changes to existing behaviour and `Feature` for new
+  capabilities. Describe the use case, current limitation, and how to verify
+  the change.
+- Apply `Performance`, `Technical Debt`, or `Documentation` where relevant.
+
+Link the PR and record test results on the issue before marking it done.
+
 ## Git
 
 **`main`** is the only long-lived branch and the default; it tracks `origin`
