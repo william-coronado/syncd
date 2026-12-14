@@ -3,8 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -111,5 +114,52 @@ func TestSyncOnceTwoWay_TiedConflictClearsAfterManualResolution(t *testing.T) {
 	}
 	if err := SyncOnce(context.Background(), opts); err != nil {
 		t.Fatalf("run after that: %v", err)
+	}
+}
+
+// Review follow-up: an unattended run that also has tasks printed no
+// summary, and the error named only the first ten paths. Every unresolved
+// path must be listed, under UNRESOLVED, and carried by the error.
+func TestSyncOnceTwoWay_UnattendedRunListsEveryUnresolvedPath(t *testing.T) {
+	opts, left, right := tiedConflictPair(t)
+	mtime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	var want []string
+	for i := 0; i < 25; i++ { // more than both the error's and the summary's cap
+		name := fmt.Sprintf("tie%02d", i)
+		want = append(want, name)
+		for dir, content := range map[string]string{left: "l", right: "rr"} {
+			p := filepath.Join(dir, name)
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want = append([]string{"doc"}, want...)
+	if err := os.WriteFile(filepath.Join(left, "other"), []byte("x"), 0o644); err != nil { // a task too
+		t.Fatal(err)
+	}
+	var err error
+	out := captureStdout(t, func() { err = SyncOnce(context.Background(), opts) })
+	var unresolved *UnresolvedConflictsError
+	if !errors.As(err, &unresolved) || !errors.Is(err, ErrUnresolvedConflicts) {
+		t.Fatalf("err = %v, want *UnresolvedConflictsError", err)
+	}
+	sort.Strings(want)
+	if !reflect.DeepEqual(unresolved.Paths, want) {
+		t.Fatalf("error carries %d paths, want all %d", len(unresolved.Paths), len(want))
+	}
+	if !strings.Contains(out, "UNRESOLVED") {
+		t.Fatalf("unattended run printed no UNRESOLVED list:\n%s", out)
+	}
+	for _, p := range want {
+		if !strings.Contains(out, "\n    "+p+"\n") && !strings.HasSuffix(out, "\n    "+p+"\n") {
+			t.Fatalf("%s is not listed:\n%s", p, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(right, "other")); err != nil {
+		t.Fatalf("the run's task did not run: %v", err)
 	}
 }

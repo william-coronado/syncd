@@ -387,8 +387,15 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err erro
 			if !confirmOrDefault(opts.Confirm)(fastSummary(opts, res.Tasks, res.Unresolved...)) {
 				return ErrAborted
 			}
-		} else if err := checkFastDeleteLimit(opts.MaxDelete, res.Tasks, len(left), len(right)); err != nil {
-			return unattendedDeleteLimitError(err)
+		} else {
+			if err := checkFastDeleteLimit(opts.MaxDelete, res.Tasks, len(left), len(right)); err != nil {
+				return unattendedDeleteLimitError(err)
+			}
+			// No confirm prompt showed the summary: still list what
+			// needs the user.
+			if len(res.Unresolved) > 0 {
+				fmt.Println(unresolvedSummary(opts, res.Unresolved))
+			}
 		}
 		if err := execute.RunFastTasksInTrees(ctx, opts.Workers, local, remote, res.Tasks, opts.Progress, opts.Trash); err != nil {
 			return fmt.Errorf("run fast tasks: %w", err)
@@ -515,7 +522,7 @@ func fastSummary(opts SyncOptions, tasks []reconcile.FastTask, unresolved ...str
 	leftRole, rightRole := fastRootRoles(opts.Mode)
 	appendRoots(&b, opts, leftRole, rightRole)
 	// Listed first: they need the user, and stay until resolved by hand.
-	appendSummaryGroup(&b, unresolvedLabel, unresolved)
+	appendUnresolvedGroup(&b, unresolved)
 	if len(tasks) == 0 {
 		return b.String()
 	}

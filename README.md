@@ -339,8 +339,9 @@ kept beside it as a `_conflict_<timestamp>` copy first.
 When both sides changed and the modification times are **equal** but the
 sizes differ, size+mtime cannot tell which edit is newer, so the fast
 reconciler leaves both files untouched and records no baseline for them.
-The summary (confirm prompt, `--dry-run` and the batch output) lists them
-under `UNRESOLVED`, and the run exits with status **3** (other failures exit
+The run lists every one of them under `UNRESOLVED` - in the confirm
+prompt, the `--dry-run` summary, and the output of `--yes` and batch runs -
+and exits with status **3** (other failures exit
 1) after completing its other work. They are reported on every run until you
 resolve them: keep the version you want on both sides, or run with `--hash`,
 which compares content and keeps both versions as a conflict copy.
