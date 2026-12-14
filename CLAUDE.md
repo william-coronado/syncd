@@ -202,6 +202,15 @@ that exact text, so keep the message stable, along with the service names
 Run it from a clean `main`: `deploy/deploy.sh --test`. Options: `--list`,
 `--local-only`, `--remote-only`, `--no-restart`, `--no-wait`.
 
+## Issue tracking
+
+Bugs and enhancement requests are tracked in the Asana project
+[syncd – Issues & Enhancement Requests](https://app.asana.com/1/1221446333353815/project/1221482692378374/board/1221482692378390):
+one task per report, titled `[Issue] …` or `[Enhancement] …`. The board runs
+New Issues / Enhancement Requests → Planned → In Progress → Verification →
+Closed; the project description says what each report and each move needs.
+When a change resolves a task, link the PR on it and record the test results.
+
 ## Git
 
 **`main`** is the only long-lived branch and the default; it tracks `origin`
