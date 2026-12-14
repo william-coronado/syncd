@@ -838,9 +838,11 @@ func runRobustOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 	planned := false
 	var onPlan func([]reconcile.Action, []DirOp)
 	var onFailed func(reconcile.Action, error)
+	var onDirFailed func(DirOp, error)
 	if opts.Report != nil {
 		onPlan = opts.Report.planRobust
 		onFailed = func(a reconcile.Action, err error) { opts.Report.fail(robustReportAction(a), err) }
+		onDirFailed = func(op DirOp, err error) { opts.Report.fail(dirReportAction(op), err) }
 	}
 	// RunRobustOnce asks ConfirmPlan only once the plan passed the delete
 	// limit; reaching it (or no prompt at all) means the plan runs.
@@ -880,6 +882,7 @@ func runRobustOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 			}
 		},
 		OnActionFailed: onFailed,
+		OnDirOpFailed:  onDirFailed,
 	})
 	if opts.Report != nil {
 		opts.Report.FailedOperations = failures

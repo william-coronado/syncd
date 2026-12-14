@@ -73,6 +73,9 @@ type RobustParams struct {
 	// OnActionFailed, if set, is told about each file action that failed
 	// (it is also logged). It is called from the cycle's goroutine.
 	OnActionFailed func(reconcile.Action, error)
+	// OnDirOpFailed, likewise, is told about each directory operation
+	// that failed.
+	OnDirOpFailed func(DirOp, error)
 	// Reserved are root-relative paths of syncd's own state that lie inside
 	// a root (see ReservedStatePaths): excluded from every scan, on both
 	// sides, whatever .syncdignore says.
@@ -312,7 +315,7 @@ func RunRobustOnce(ctx context.Context, p RobustParams) (reconcile.Plan, int, er
 
 	upserts, deletes, failures := collectManifestUpdates(results, p.Logger, p.OnActionFailed)
 
-	dirsToAdd, dirsToRemove, dirFailures := applyDirOps(p.Logger, local, remote, dirOps, dirRemoval{matcher: matcher, trash: p.Trash})
+	dirsToAdd, dirsToRemove, dirFailures := applyDirOpsObserved(p.Logger, local, remote, dirOps, dirRemoval{matcher: matcher, trash: p.Trash}, p.OnDirOpFailed)
 	failures += dirFailures
 	cleanupEmptiedDirsInTrees(local, remote, deletes)
 
@@ -585,7 +588,7 @@ func RunRobustScoped(ctx context.Context, p RobustParams, relPaths map[string]st
 	var dirsToAdd, dirsToRemove []string
 	if len(subtrees) > 0 {
 		var dirFailures int
-		dirsToAdd, dirsToRemove, dirFailures = applyDirOps(p.Logger, local, remote, planDirectories(localScan.Dirs, remoteScan.Dirs, baselineWithin(dirBaseline, subtrees), skipped), dirRemoval{matcher: matcher, trash: p.Trash})
+		dirsToAdd, dirsToRemove, dirFailures = applyDirOpsObserved(p.Logger, local, remote, planDirectories(localScan.Dirs, remoteScan.Dirs, baselineWithin(dirBaseline, subtrees), skipped), dirRemoval{matcher: matcher, trash: p.Trash}, p.OnDirOpFailed)
 		failures += dirFailures
 	}
 	cleanupEmptiedDirsInTrees(local, remote, deletes)

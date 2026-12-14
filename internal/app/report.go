@@ -192,8 +192,12 @@ func (r *JobReport) planRobust(actions []reconcile.Action, dirOps []DirOp) {
 		}
 	}
 	for _, op := range dirOps {
-		r.addAction(ReportAction{Action: actionName(robustActionNames, string(op.Kind)), Type: string(op.Kind), Path: op.Path})
+		r.addAction(dirReportAction(op))
 	}
+}
+
+func dirReportAction(op DirOp) ReportAction {
+	return ReportAction{Action: actionName(robustActionNames, string(op.Kind)), Type: string(op.Kind), Path: op.Path}
 }
 
 func (r *JobReport) addAction(ra ReportAction) {

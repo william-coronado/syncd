@@ -186,8 +186,22 @@ func TestReport_PartialFailure(t *testing.T) {
 		if r.Status != StatusFailed || !r.Executed || r.Error == "" {
 			t.Fatalf("hash=%v: report = %+v", hash, r)
 		}
-		if len(r.Failures) != 1 || r.Failures[0].Path != "blocked.txt" || r.Failures[0].Error == "" {
-			t.Errorf("hash=%v: failures = %+v deferred = %+v err = %s", hash, r.Failures, r.Deferred, r.Error)
+		// The hash case also reports the directory in the way, which the
+		// directory pass cannot create on the left: one failed operation
+		// each, both listed.
+		want := []string{"copy_left_to_right"}
+		if hash {
+			want = append(want, "mkdir_left")
+		}
+		var got []string
+		for _, f := range r.Failures {
+			if f.Path != "blocked.txt" || f.Error == "" {
+				t.Errorf("hash=%v: failure %+v", hash, f)
+			}
+			got = append(got, f.Action)
+		}
+		if !reflect.DeepEqual(got, want) || r.FailedOperations != len(want) {
+			t.Errorf("hash=%v: failures = %+v (failed_operations %d)", hash, r.Failures, r.FailedOperations)
 		}
 		assertExists(t, filepath.Join(right, "ok.txt"))
 		// The failure survives a JSON round trip as a script reads it.
@@ -199,8 +213,7 @@ func TestReport_PartialFailure(t *testing.T) {
 		if err := json.Unmarshal(b, &back); err != nil {
 			t.Fatal(err)
 		}
-		if back.Status != StatusFailed || !back.Executed || len(back.Failures) != 1 ||
-			back.Failures[0].Path != "blocked.txt" || back.Failures[0].Action != "copy_left_to_right" || back.Failures[0].Error == "" ||
+		if back.Status != StatusFailed || !back.Executed || !reflect.DeepEqual(back.Failures, r.Failures) ||
 			back.FailedOperations != r.FailedOperations {
 			t.Errorf("hash=%v: decoded = %+v", hash, back)
 		}
@@ -285,5 +298,30 @@ func TestReport_CancelledBeforeExecution(t *testing.T) {
 	}
 	for i := 0; i < 5; i++ {
 		assertAbsent(t, filepath.Join(right, fmt.Sprintf("f%d.txt", i)))
+	}
+}
+
+// A failed directory operation is listed with its path and error, not
+// just counted.
+func TestReport_FailedDirectoryOperation(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	left, right := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(left, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(right, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(right, 0o755) })
+	opts, r := quietOpts(t, left, right, reconcile.FastTwoWay)
+	opts.UseHash, opts.Assume = true, true
+	_ = SyncOnce(context.Background(), opts)
+	if len(r.Failures) != 1 || r.Failures[0].Action != "mkdir_right" || r.Failures[0].Path != "empty" || r.Failures[0].Error == "" {
+		t.Fatalf("failures = %+v (report %+v)", r.Failures, r)
+	}
+	if r.FailedOperations != 1 {
+		t.Errorf("failed_operations = %d", r.FailedOperations)
 	}
 }

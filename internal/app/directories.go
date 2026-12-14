@@ -173,6 +173,12 @@ func planDirectories(localDirs, remoteDirs, dirBaseline map[string]struct{}, ski
 // handled by rm (see dirRemoval.remove): junk is cleared and the directory
 // removed, or the directory is kept without counting as a failure.
 func applyDirOps(logger *runtime.Logger, localRoot, remoteRoot *fs.Tree, ops []DirOp, rm dirRemoval) (toAdd, toRemove []string, failures int) {
+	return applyDirOpsObserved(logger, localRoot, remoteRoot, ops, rm, nil)
+}
+
+// applyDirOpsObserved is applyDirOps, also telling onFailed (if set) about
+// each operation that failed.
+func applyDirOpsObserved(logger *runtime.Logger, localRoot, remoteRoot *fs.Tree, ops []DirOp, rm dirRemoval, onFailed func(DirOp, error)) (toAdd, toRemove []string, failures int) {
 	for _, op := range ops {
 		var err error
 		var what string
@@ -198,6 +204,9 @@ func applyDirOps(logger *runtime.Logger, localRoot, remoteRoot *fs.Tree, ops []D
 		if err != nil {
 			failures++
 			logger.Error(what, map[string]any{"path": op.Path, "error": err.Error()})
+			if onFailed != nil {
+				onFailed(op, err)
+			}
 			continue
 		}
 		if kept {

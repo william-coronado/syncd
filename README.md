@@ -167,7 +167,7 @@ input, declines that job. `--max-delete` still refuses an unattended run.
   first). `failures` lists the actions that failed, each with its
   `error`, including any a cancellation stopped before they ran. `deferred` lists actions
   skipped because their destination changed after the scan.
-  `failed_operations` also counts failed directory operations.
+  Failed directory operations (`mkdir_*`, `rmdir_*`) are listed there too.
 - Paths are root-relative, `/`-separated and sorted. Every list is present
   (`[]` when empty). `version` changes only if a field is removed or
   changes meaning.
