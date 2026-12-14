@@ -102,7 +102,7 @@ func Open(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("migrate job_state schema: %w", err)
 	}
 	// Sub-second mtime (WIL-8); NULL in rows an older syncd wrote.
-	if err := addColumn(db, "job_state", "mtime_nsec", "INTEGER"); err != nil {
+	if err := addColumn(db, "job_state", "mtime_nsec", addMtimeNsecColumn); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate job_state schema (mtime_nsec): %w", err)
 	}
@@ -138,15 +138,21 @@ func restrictToOwner(path string) {
 
 // hasColumn reports whether table has a column named column. Both names
 // are bound as parameters to the pragma_table_info table-valued function.
-// addColumn adds column to table unless it is there. Two processes can open
-// the same pre-migration database at once and both see the column missing;
-// the one whose ALTER loses the race then finds it present and carries on.
-func addColumn(db *sql.DB, table, column, decl string) error {
+// addMtimeNsecColumn adds job_state's sub-second mtime (WIL-8).
+const addMtimeNsecColumn = `ALTER TABLE job_state ADD COLUMN mtime_nsec INTEGER`
+
+// addColumn runs alter - a fixed ALTER TABLE statement adding column to
+// table - unless the column is there. The statement is a constant, never
+// built from strings: identifiers cannot be bound as parameters. Two
+// processes can open the same pre-migration database at once and both see
+// the column missing; the one whose ALTER loses the race then finds it
+// present and carries on.
+func addColumn(db *sql.DB, table, column, alter string) error {
 	has, err := columnExists(db, table, column)
 	if err != nil || has {
 		return err
 	}
-	_, alterErr := db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, decl))
+	_, alterErr := db.Exec(alter)
 	if alterErr == nil {
 		return nil
 	}

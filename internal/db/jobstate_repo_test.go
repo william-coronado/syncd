@@ -92,7 +92,7 @@ func TestAddColumn_LosingAMigrationRaceIsNotAnError(t *testing.T) {
 	orig := columnExists
 	t.Cleanup(func() { columnExists = orig })
 	columnExists = func(*sql.DB, string, string) (bool, error) { return false, nil } // stale: the other process already added it
-	if err := addColumn(dbh, "job_state", "mtime_nsec", "INTEGER"); err != nil {
+	if err := addColumn(dbh, "job_state", "mtime_nsec", addMtimeNsecColumn); err != nil {
 		t.Fatalf("addColumn after a concurrent migration: %v", err)
 	}
 }
