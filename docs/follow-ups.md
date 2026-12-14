@@ -217,3 +217,13 @@ keeps its content but may be renamed to NFC), and an entry swapped for
 another spelling between the listing and the claim is restored under the
 listed one. Done = read the stored name with `getattrlistat(ATTR_CMN_NAME)`
 (not exported by `x/sys/unix`), or cache one listing per directory per cycle.
+
+### 37. Go 1.26 stamps the wrong revision in a linked git worktree
+
+`syncd version` reports what `go build` stamps. With Go 1.26.11, a linked
+worktree nested inside its main checkout (as `.claude/worktrees/*` are) gets
+the **main checkout's** commit, and one outside any checkout gets none; an
+ordinary checkout is correct, and so is Go 1.27.4 in all three. Only builds
+from a worktree are affected, and `deploy/deploy.sh` is meant to run from the
+main checkout. Done = `go.mod` requires a toolchain that stamps worktrees
+correctly (re-run the three builds above to confirm).

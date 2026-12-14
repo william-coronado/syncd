@@ -39,8 +39,11 @@ platform: darwin/arm64
 `revision` is the commit the binary was built from; `(dirty)` means the
 checkout had uncommitted or untracked files. `go build` and
 `deploy/deploy.sh` record it automatically when building from a git
-checkout. `go run` and builds from a source archive report `unknown`. To
-name a release, override the first line:
+checkout. `go run` and builds from a source archive report `unknown`. In a
+linked `git worktree`, Go 1.26 reports `unknown`, or the enclosing
+checkout's commit if the worktree sits inside one, so build from an ordinary
+checkout (Go 1.27.4 gets worktrees right). To name a release, override the
+first line:
 
 ```bash
 go build -ldflags "-X syncd/internal/cli.version=v1.2.3" -o syncd ./cmd/syncd
