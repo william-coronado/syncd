@@ -1,0 +1,9 @@
+address PR#13 reviewer's comments
+
+---
+
+Yes, merge #13
+
+---
+
+fix Linear's issue https://linear.app/william-overdrive/issue/WIL-22/open-the-right-state-database-when-its-path-contains
