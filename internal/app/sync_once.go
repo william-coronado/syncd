@@ -66,6 +66,9 @@ func SyncOnce(ctx context.Context, opts SyncOptions) error {
 	if opts.Workers < 1 {
 		opts.Workers = 1
 	}
+	if err := checkHashMode(opts); err != nil {
+		return err
+	}
 
 	// Opened before prepareRoots (rather than after, as before) so
 	// validateRoots can check for prior two-way job_state - see its own doc
@@ -809,4 +812,16 @@ func robustActionLabel(at reconcile.ActionType) string {
 		return string(at)
 	}
 	return string(at) + " (" + desc + ")"
+}
+
+// checkHashMode refuses --hash with a one-way mode (WIL-10). The hash
+// engine is a three-way, two-way reconciler: it would download a
+// right-only file under `update` and delete from the right what the left
+// lost under `mirror`, whatever mode was asked for. Refused before anything
+// is opened, read or changed. Mode "" (library callers) means two-way.
+func checkHashMode(opts SyncOptions) error {
+	if opts.UseHash && (opts.Mode == reconcile.FastMirror || opts.Mode == reconcile.FastUpdate) {
+		return fmt.Errorf("--hash runs a two-way reconciliation and cannot honor mode %q; use --mode two-way, or drop --hash for a one-way sync", opts.Mode)
+	}
+	return nil
 }

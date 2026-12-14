@@ -52,7 +52,9 @@ var syncCmd = &cobra.Command{
 Either pass --left and --right for a one-off job, or omit them to run every
 job listed in the config file (~/.syncd.yaml by default, or --config); use
 --job to run just one named job from that file. Pass --hash to use the
-robust, hash-based engine instead of the fast reconciler for this run.`,
+robust, hash-based engine instead of the fast reconciler for this run;
+it reconciles both ways, so it runs two-way jobs only (a standalone
+--hash with no --mode means two-way; a mirror or update job is refused).`,
 	RunE: runSyncCmd,
 }
 
@@ -62,7 +64,7 @@ func init() {
 	syncCmd.Flags().StringVar(&syncRight, "right", "", "Right folder path (one-off job; requires --left)")
 	syncCmd.Flags().StringVar(&syncJobName, "job", "", "Run only this named job from the config file")
 	syncCmd.Flags().StringVar(&syncCfgFile, "config", "", "Config file (default $HOME/.syncd.yaml)")
-	syncCmd.Flags().BoolVar(&syncUseHash, "hash", false, "Use the robust hash-based engine instead of the fast size+mtime reconciler")
+	syncCmd.Flags().BoolVar(&syncUseHash, "hash", false, "Use the robust hash-based engine instead of the fast size+mtime reconciler (two-way only; implies --mode two-way for --left/--right)")
 	syncCmd.Flags().BoolVar(&syncAssume, "yes", false, "Skip the interactive confirmation prompt")
 	syncCmd.Flags().BoolVar(&syncDryRun, "dry-run", false, "Print the sync summary and exit without changing anything or persisting job state (does not require --yes). Still takes the per-job lock and opens the state database.")
 	syncCmd.Flags().StringVar(&syncMaxDelete, "max-delete", reconcile.DefaultDeleteLimit, maxDeleteUsage+"; applies with --yes (the confirm prompt is the gate otherwise)")
@@ -76,6 +78,11 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 	jobs, err := resolveSyncJobs()
 	if err != nil {
 		return err
+	}
+	if syncUseHash {
+		if err := applyHashMode(jobs, syncLeft != "", cmd.Flags().Changed("mode")); err != nil {
+			return err
+		}
 	}
 
 	// Fast-mode jobs all share one jobs.db: its job_state table is already
@@ -129,6 +136,36 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 		MaxDelete:  maxDelete,
 		Trash:      trash,
 	})
+}
+
+// applyHashMode fits jobs to --hash (WIL-10). The hash engine always
+// reconciles both ways, so it is valid only for two-way jobs: a standalone
+// ad-hoc --hash with no --mode means two-way (what it always did), while an
+// explicit one-way --mode, or any one-way job in a batch, is refused before
+// any job runs - rather than silently syncing the wrong direction.
+func applyHashMode(jobs []SyncJob, adHoc, modeExplicit bool) error {
+	if adHoc {
+		if !modeExplicit {
+			for i := range jobs {
+				jobs[i].Mode = string(reconcile.FastTwoWay)
+			}
+			return nil
+		}
+		if mode := jobs[0].Mode; mode != string(reconcile.FastTwoWay) {
+			return fmt.Errorf("--hash runs a two-way reconciliation and cannot honor --mode %s; use --mode two-way, or drop --hash for a one-way sync", mode)
+		}
+		return nil
+	}
+	var oneWay []string
+	for _, job := range jobs {
+		if job.Mode != string(reconcile.FastTwoWay) {
+			oneWay = append(oneWay, fmt.Sprintf("%s (%s)", job.Name, job.Mode))
+		}
+	}
+	if len(oneWay) > 0 {
+		return fmt.Errorf("--hash runs a two-way reconciliation and cannot honor a one-way mode: %s; use mode two-way, or drop --hash for a one-way sync", strings.Join(oneWay, ", "))
+	}
+	return nil
 }
 
 // syncRunOptions bundles the flags that apply uniformly across every job in
