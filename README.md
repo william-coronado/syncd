@@ -821,3 +821,11 @@ installed. It never runs `service install`; do that once on each machine.
 ```bash
 go build ./cmd/syncd
 ```
+
+## Continuous integration
+
+Every pull request and push to `main` runs
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml): `gofmt`, `go build`,
+`go vet`, `go test` and `go test -race` on native Linux and macOS runners,
+cross-builds for darwin and linux (amd64 and arm64), and `govulncheck`. The Go
+version comes from `go.mod`. A failing check fails the pull request.
