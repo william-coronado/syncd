@@ -53,6 +53,12 @@ Run:
 for anything touching `internal/watch` or `internal/execute`) green before
 committing. This project was built test-first; keep that.
 
+CI (`.github/workflows/ci.yml`) runs gofmt, build, vet, `go test` and
+`go test -race` on native ubuntu and macOS runners, cross-builds
+darwin/linux × amd64/arm64, and runs `govulncheck`, on every pull request and
+push to `main`. Tests must use temporary directories only: CI has no NAS,
+credentials or deploy access.
+
 ## Architecture
 
 Import graph is a clean DAG: `cmd/syncd → cli → {app, watch, service}`; those →
@@ -121,8 +127,9 @@ remote view via `db.RemoteStatView`.
 
 ## Invariants & conventions (do not break)
 
-- Module path `syncd`; imports `syncd/internal/...`. Go **1.26.11** (1.26.4
-  had 25 standard-library advisories; keep `govulncheck` clean when bumping). Must build
+- Module path `syncd`; imports `syncd/internal/...`. Go **1.26.12** (1.26.4
+  had 25 standard-library advisories, 1.26.11 had GO-2026-7052; keep
+  `govulncheck` clean when bumping — CI fails on a reachable advisory). Must build
   darwin **and** linux.
 - **Canary filename is `.synclock`** — a wire-protocol name already deployed on
   remote shares. Never rename it.
