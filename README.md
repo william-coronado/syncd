@@ -412,8 +412,11 @@ and cleaned, so `--left docs`, `--left ./docs/` and `--left "$PWD/docs"`
 saved under a different spelling of the same roots is moved to that
 identity on the next real run (`--dry-run` reads it but moves nothing);
 if several such spellings have state, none is adopted and the run starts a
-fresh baseline, which never deletes. Named jobs from `~/.syncd.yaml` keep
-their own state, separate from any ad-hoc run on the same roots.
+fresh baseline, which never deletes. Once a run's own identity has a
+baseline, state left under older spellings is superseded, and a real run
+removes it. Named jobs from `~/.syncd.yaml` keep their own state, separate
+from any ad-hoc run on the same roots - even a job whose name looks like
+an ad-hoc one.
 - `sync-roots-<pair>.lock` — shared by `sync` and `watch` for the same roots
 - `sync-<pair>.log` — the watch log for this root pair
 - `trash/` — files deleted from local disks (see "Delete safety")

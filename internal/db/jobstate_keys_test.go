@@ -19,10 +19,14 @@ func TestJobStateRepo_JobsAndRenameJob(t *testing.T) {
 	row := func(p string) map[string]JobFileState {
 		return map[string]JobFileState{p: {Path: p, Size: 1, Mtime: 2}}
 	}
-	for job, p := range map[string]string{"old": "a", "taken": "b"} {
-		if err := repo.Replace(ctx, job, row(p)); err != nil {
-			t.Fatal(err)
-		}
+	// Several rows, so a move that stops after the first one shows.
+	if err := repo.Replace(ctx, "old", map[string]JobFileState{
+		"a": {Path: "a", Size: 1, Mtime: 2}, "b": {Path: "b", Size: 1, Mtime: 2}, "c": {Path: "c", Size: 1, Mtime: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Replace(ctx, "taken", row("b")); err != nil {
+		t.Fatal(err)
 	}
 	jobs, err := repo.Jobs(ctx)
 	sort.Strings(jobs)
@@ -44,7 +48,7 @@ func TestJobStateRepo_JobsAndRenameJob(t *testing.T) {
 	if got, _ := repo.Load(ctx, "old"); len(got) != 0 {
 		t.Fatalf("old still has %v", got)
 	}
-	if got, _ := repo.Load(ctx, "new"); !reflect.DeepEqual(keys(got), []string{"a"}) {
+	if got, _ := repo.Load(ctx, "new"); !reflect.DeepEqual(keys(got), []string{"a", "b", "c"}) {
 		t.Fatalf("new = %v", got)
 	}
 }

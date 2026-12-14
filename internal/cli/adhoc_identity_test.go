@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -294,4 +295,196 @@ func captureOutput(t *testing.T, fn func()) string {
 	os.Stdout = orig
 	w.Close()
 	return string(<-done)
+}
+
+// seedLegacyFastState saves rows under key the way an older binary did.
+func seedLegacyFastState(t *testing.T, key string, files ...string) {
+	t.Helper()
+	p, err := defaultJobsDBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	states := map[string]db.JobFileState{}
+	for _, f := range files {
+		states[f] = db.JobFileState{Path: f, Size: 1, Mtime: 1}
+	}
+	if err := db.NewJobStateRepo(sqlDB).Replace(context.Background(), key, states); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Review follow-up (Codex P2, Sourcery): once the canonical key has a
+// baseline, older spellings' state is superseded and removed - otherwise,
+// after every file was deleted (an empty, but real, canonical baseline),
+// a later run would adopt the stale older baseline and could delete a
+// file restored on one side.
+func TestAdHocSync_CanonicalBaselineRetiresOlderState(t *testing.T) {
+	cwd := adHocWorkspace(t)
+	left, right := filepath.Join(cwd, "left"), filepath.Join(cwd, "right")
+	doc := filepath.Join(left, "doc")
+	if err := os.WriteFile(doc, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAdHoc(t, left, right, false, false); err != nil { // canonical baseline: {doc}
+		t.Fatal(err)
+	}
+	info, err := os.Stat(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stale state an older binary saved under a relative spelling.
+	legacy := legacyAdHocKey(t, "left", "right")
+	seedLegacyFastState(t, legacy, "doc")
+
+	if err := runAdHoc(t, left, right, false, true); err != nil { // dry run: removes nothing
+		t.Fatal(err)
+	}
+	if !hasState(t, false, legacy) {
+		t.Fatal("a dry run removed superseded state")
+	}
+	if err := runAdHoc(t, left, right, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if hasState(t, false, legacy) {
+		t.Fatal("state under an older spelling survived a run with a canonical baseline")
+	}
+
+	// Delete the last file everywhere: the canonical baseline is empty.
+	if err := os.Remove(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAdHoc(t, left, right, false, false); err != nil {
+		t.Fatal(err)
+	}
+	// Restore it on the right only, same size and mtime.
+	restored := filepath.Join(right, "doc")
+	if err := os.WriteFile(restored, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(restored, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAdHoc(t, left, right, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(restored); err != nil {
+		t.Fatalf("the restored file was deleted: %v", err)
+	}
+	if _, err := os.Stat(doc); err != nil {
+		t.Fatalf("the restored file was not copied back to the left: %v", err)
+	}
+}
+
+// Review follow-up (Sourcery): a canonical hash database that exists but
+// holds no baseline does not block adopting the one older baseline.
+func TestAdHocHashSync_EmptyCanonicalDatabaseStillAdoptsOlderState(t *testing.T) {
+	cwd := adHocWorkspace(t)
+	left, right := filepath.Join(cwd, "left"), filepath.Join(cwd, "right")
+	for _, name := range []string{"doc", "keep"} {
+		if err := os.WriteFile(filepath.Join(left, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := legacyAdHocKey(t, "left", "right/")
+	legacyDB, err := hashJobDBPath(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SyncOnce(context.Background(), app.SyncOptions{Name: legacy, StateKey: legacy, Left: "left", Right: "right/",
+		Mode: reconcile.FastTwoWay, UseHash: true, Assume: true, Workers: 1, DBPath: legacyDB}); err != nil {
+		t.Fatal(err)
+	}
+	newKey, _ := jobStateKey(adHocJobName(left, right), left, right)
+	canonicalDB, err := hashJobDBPath(newKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := db.Open(canonicalDB) // exists, no rows
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty.Close()
+	if err := os.Remove(filepath.Join(left, "doc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAdHoc(t, left, right, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(right, "doc")); !os.IsNotExist(err) {
+		t.Fatal("the older baseline was not adopted: the deletion did not propagate")
+	}
+	if _, err := os.Stat(legacyDB); !os.IsNotExist(err) {
+		t.Fatalf("the older database was left behind (err = %v)", err)
+	}
+}
+
+// Review follow-up (Sourcery): a configured job whose name is shaped like
+// an ad-hoc one keeps its state, even on the same roots.
+func TestAdHocSync_NeverAdoptsAConfiguredJobsState(t *testing.T) {
+	cwd := adHocWorkspace(t)
+	left, right := filepath.Join(cwd, "left"), filepath.Join(cwd, "right")
+	const name = "cli-abcdef012345"
+	cfg := fmt.Sprintf("jobs:\n  - name: %s\n    left: %s\n    right: %s\n    mode: two-way\n", name, left, right)
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".syncd.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	namedKey, _ := jobStateKey(name, left, right)
+	seedLegacyFastState(t, namedKey, "doc")
+	if err := os.WriteFile(filepath.Join(right, "doc"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAdHoc(t, left, right, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if !hasState(t, false, namedKey) {
+		t.Fatal("the configured job's state was taken")
+	}
+	if _, err := os.Stat(filepath.Join(right, "doc")); err != nil {
+		t.Fatalf("the configured job's baseline drove a deletion: %v", err)
+	}
+}
+
+// Review follow-up (Sourcery): the state directory's path may contain glob
+// metacharacters; finding older hash databases must not depend on it.
+func TestAdHocHashSync_AdoptsWithGlobCharactersInHome(t *testing.T) {
+	cwd := adHocWorkspace(t)
+	// Glob metacharacters only: a "?" in a database path is a separate
+	// problem (db.Open's DSN treats it as the start of its options).
+	home := filepath.Join(t.TempDir(), "h[1]*")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	left, right := filepath.Join(cwd, "left"), filepath.Join(cwd, "right")
+	for _, name := range []string{"doc", "keep"} {
+		if err := os.WriteFile(filepath.Join(left, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := legacyAdHocKey(t, "left", "right")
+	legacyDB, err := hashJobDBPath(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SyncOnce(context.Background(), app.SyncOptions{Name: legacy, StateKey: legacy, Left: "left", Right: "right",
+		Mode: reconcile.FastTwoWay, UseHash: true, Assume: true, Workers: 1, DBPath: legacyDB}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(left, "doc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAdHoc(t, left, right, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(right, "doc")); !os.IsNotExist(err) {
+		t.Fatal("the older hash baseline was not found under a home with glob characters")
+	}
+	if _, err := os.Stat(legacyDB); !os.IsNotExist(err) {
+		t.Fatalf("the older database was left behind (err = %v)", err)
+	}
 }

@@ -26,12 +26,28 @@ func (r *JobStateRepo) Jobs(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// RenameJob moves job from's state to job to, in one statement. It never
-// merges: if to already has state, nothing changes and it reports false.
-func (r *JobStateRepo) RenameJob(ctx context.Context, from, to string) (bool, error) {
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE job_state SET job = ? WHERE job = ? AND NOT EXISTS (SELECT 1 FROM job_state WHERE job = ?)`,
-		to, from, to)
+// RenameJob moves all of job from's state to job to, in one transaction.
+// It never merges: if to already has state, nothing changes and it reports
+// false. The destination is checked once, before the move - a per-row
+// check inside the UPDATE would stop after the first row moved.
+func (r *JobStateRepo) RenameJob(ctx context.Context, from, to string) (moved bool, err error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("rename job_state %s: begin: %w", from, err)
+	}
+	defer func() {
+		if err != nil || !moved {
+			_ = tx.Rollback()
+		}
+	}()
+	var taken int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM job_state WHERE job = ?`, to).Scan(&taken); err != nil {
+		return false, fmt.Errorf("rename job_state %s: check %s: %w", from, to, err)
+	}
+	if taken > 0 {
+		return false, nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE job_state SET job = ? WHERE job = ?`, to, from)
 	if err != nil {
 		return false, fmt.Errorf("rename job_state %s: %w", from, err)
 	}
@@ -39,5 +55,11 @@ func (r *JobStateRepo) RenameJob(ctx context.Context, from, to string) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("rename job_state %s: %w", from, err)
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	if err = tx.Commit(); err != nil {
+		return false, fmt.Errorf("rename job_state %s: commit: %w", from, err)
+	}
+	return true, nil
 }
