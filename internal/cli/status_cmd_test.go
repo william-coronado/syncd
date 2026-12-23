@@ -15,7 +15,7 @@ import (
 func runStatus(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	t.Cleanup(func() {
-		statusLocal, statusRemote, statusStateDir, statusDBPath, statusLockPath, statusJSON = "", "", "", "", "", false
+		statusLocal, statusRemote, statusStateDir, statusDBPath, statusLockPath, statusJSON, statusAll = "", "", "", "", "", false, false
 		statusCmd.SilenceUsage, statusCmd.SilenceErrors = false, false
 	})
 	return executeRoot(t, append([]string{"status"}, args...)...)

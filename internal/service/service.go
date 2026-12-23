@@ -248,16 +248,7 @@ func (m Manager) Uninstall(name string) (bool, error) {
 // (Linux), allowing a moment for a stop that is still in progress.
 func (m Manager) stillRunning(name string) bool {
 	for attempt := 0; attempt < 10; attempt++ {
-		var running bool
-		if m.GOOS == "darwin" {
-			_, err := m.Run("launchctl", "print", fmt.Sprintf("gui/%d/%s", m.UID, Label(name)))
-			running = err == nil
-		} else {
-			out, _ := m.Run("systemctl", "--user", "is-active", UnitName(name))
-			state := strings.TrimSpace(out)
-			running = state == "active" || state == "activating" || state == "deactivating"
-		}
-		if !running {
+		if !m.loaded(name) {
 			return false
 		}
 		time.Sleep(bootstrapRetryDelay)

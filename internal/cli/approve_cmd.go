@@ -16,6 +16,9 @@ var (
 	approveRemote   string
 	approveStateDir string
 	approveLockPath string
+
+	approveFingerprint string
+	approveJSON        bool
 )
 
 // approveDeletesCmd lets a running watch daemon carry out one cycle it has
@@ -32,7 +35,7 @@ If the deletions are intended, run this with the daemon's --local/--remote
 deletions the daemon refused and approves exactly those: if the trees change
 so that the daemon plans something else, the approval is not used. It is
 single-use and expires after an hour.`,
-	RunE: func(_ *cobra.Command, _ []string) error {
+	RunE: func(cmd *cobra.Command, _ []string) error {
 		localAbs, err := filepath.Abs(approveLocal)
 		if err != nil {
 			return fmt.Errorf("resolve --local: %w", err)
@@ -41,14 +44,20 @@ single-use and expires after an hour.`,
 		if err != nil {
 			return fmt.Errorf("resolve --remote: %w", err)
 		}
-		refusal, err := app.ApproveDeletes(app.WatchConfig{
+		refusal, err := app.ApproveDeletesMatching(app.WatchConfig{
 			LocalRoot: localAbs, RemoteRoot: remoteAbs, StateDir: approveStateDir, LockPath: approveLockPath,
-		})
+		}, approveFingerprint)
 		if errors.Is(err, runtime.ErrNoDeleteRefusal) {
 			return fmt.Errorf("%w; there is nothing to approve (check --local/--remote, and --state-dir if the daemon was given one)", err)
 		}
 		if err != nil {
 			return err
+		}
+		if approveJSON {
+			return encodeJSON(cmd.OutOrStdout(), struct {
+				Approved       runtime.DeleteRefusal `json:"approved"`
+				ExpiresSeconds float64               `json:"expires_seconds"`
+			}{refusal, runtime.DeleteApprovalTTL.Seconds()})
 		}
 		fmt.Printf("refused %s: %d deletion(s) from local and %d from remote, of %d tracked file(s)\n",
 			refusal.Time.Local().Format("2006-01-02 15:04:05"), refusal.Local, refusal.Remote, refusal.Tracked)
@@ -77,6 +86,8 @@ func init() {
 	approveDeletesCmd.Flags().StringVar(&approveRemote, "remote", "", "The daemon's remote directory (required)")
 	approveDeletesCmd.Flags().StringVar(&approveStateDir, "state-dir", "", "The daemon's --state-dir, if it was given one")
 	approveDeletesCmd.Flags().StringVar(&approveLockPath, "lock-path", "", "The daemon's --lock-path, if it was given one")
+	approveDeletesCmd.Flags().StringVar(&approveFingerprint, "fingerprint", "", "Approve only if this is still the refusal on record (its fingerprint in 'syncd status --json')")
+	approveDeletesCmd.Flags().BoolVar(&approveJSON, "json", false, "Print what was approved as JSON")
 	_ = approveDeletesCmd.MarkFlagRequired("local")
 	_ = approveDeletesCmd.MarkFlagRequired("remote")
 	rootCmd.AddCommand(approveDeletesCmd)

@@ -186,6 +186,16 @@ func Status(ctx context.Context, opts StatusOptions) (StatusReport, error) {
 	return rep, nil
 }
 
+// HealthPath is where the daemon for opts records its health, which also
+// identifies the pair: two spellings of one pair share it.
+func HealthPath(opts StatusOptions) (string, error) {
+	paths, err := runtime.LocatePaths(runtime.Config{
+		LocalRoot: statusRoot(opts.LocalRoot), RemoteRoot: statusRoot(opts.RemoteRoot),
+		StateDir: opts.StateDir, DBPath: opts.DBPath, LogPath: opts.LogPath, LockPath: opts.LockPath,
+	})
+	return paths.HealthPath, err
+}
+
 // judgeStatus picks the pair's state: the first that applies, in order of
 // what most needs attention.
 func judgeStatus(r StatusReport, now time.Time) (PairState, string) {

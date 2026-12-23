@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -257,6 +258,18 @@ func pruneTrashPeriodically(ctx context.Context, dir string, keepDays int, logge
 // daemon does. The approval is bound to the refused plan: if the trees
 // change so that the daemon plans different deletions, it is not honored.
 func ApproveDeletes(cfg WatchConfig) (runtime.DeleteRefusal, error) {
+	return ApproveDeletesMatching(cfg, "")
+}
+
+// ErrRefusalChanged reports that the daemon has refused a different plan
+// since the one the caller was shown.
+var ErrRefusalChanged = errors.New("the refused deletions have changed since they were shown; review them again")
+
+// ApproveDeletesMatching is ApproveDeletes, approving nothing unless the
+// refusal on record is the one with this fingerprint ("": whichever it
+// is). A program shows a refusal, then waits for a person: without this,
+// they could approve a newer one they never saw.
+func ApproveDeletesMatching(cfg WatchConfig, fingerprint string) (runtime.DeleteRefusal, error) {
 	resolvedLocal, err := resolveWatchRoot("local", cfg.LocalRoot)
 	if err != nil {
 		return runtime.DeleteRefusal{}, err
@@ -277,6 +290,9 @@ func ApproveDeletes(cfg WatchConfig) (runtime.DeleteRefusal, error) {
 	refusal, err := runtime.ReadDeleteRefusal(paths.RefusalPath)
 	if err != nil {
 		return runtime.DeleteRefusal{}, err
+	}
+	if fingerprint != "" && refusal.Fingerprint != fingerprint {
+		return refusal, ErrRefusalChanged
 	}
 	return refusal, runtime.WriteDeleteApproval(paths.ApprovePath, refusal.Fingerprint)
 }

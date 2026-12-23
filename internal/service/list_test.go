@@ -1,0 +1,137 @@
+package service
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// awkwardArgs hold everything the two formats have to quote.
+var awkwardArgs = []string{"watch", "--local", "/Users/me/My \"Projects\"", "--remote", `/mnt/a\b & <c>`, "--max-delete=25%", "--state-dir=/tmp/$x", ""}
+
+func TestListReadsBackWhatInstallWrote(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			home := t.TempDir()
+			r := &recorder{reply: func(c call) (string, error) {
+				// Only the service called music is running.
+				if strings.Contains(c.String(), "music") {
+					return "active", nil
+				}
+				return "inactive", errors.New("not loaded")
+			}}
+			m := Manager{GOOS: goos, Home: home, UID: 501, Run: r.run}
+			if got, err := m.List(); err != nil || len(got) != 0 {
+				t.Fatalf("nothing installed: %v, %v", got, err)
+			}
+			for _, name := range []string{"music", ""} {
+				path, err := m.DefinitionPath(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				spec := Spec{Name: name, Binary: "/usr/local/bin/syncd", Args: awkwardArgs, LogDir: home}
+				text := RenderUnit(spec)
+				if goos == "darwin" {
+					text = RenderPlist(spec)
+				}
+				os.MkdirAll(filepath.Dir(path), 0o755)
+				if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				// A neighbour that is not a watch service.
+				os.WriteFile(filepath.Join(filepath.Dir(path), "other"+filepath.Ext(path)), []byte("x"), 0o644)
+			}
+			got, err := m.List()
+			if err != nil || len(got) != 2 {
+				t.Fatalf("list = %+v, %v", got, err)
+			}
+			if got[0].Name != "" || got[0].Loaded || got[1].Name != "music" || !got[1].Loaded {
+				t.Errorf("list = %+v", got)
+			}
+			want := append([]string{"/usr/local/bin/syncd"}, awkwardArgs...)
+			for _, s := range got {
+				if s.Err != nil || !slices.Equal(s.Command, want) {
+					t.Errorf("%q command = %q (%v), want %q", s.Name, s.Command, s.Err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestListReportsAnUnreadableDefinition(t *testing.T) {
+	m := Manager{GOOS: "darwin", Home: t.TempDir(), Run: (&recorder{}).run}
+	path, _ := m.DefinitionPath("")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, []byte("bplist00"), 0o644)
+	got, err := m.List()
+	if err != nil || len(got) != 1 || got[0].Err == nil || got[0].Command != nil {
+		t.Errorf("list = %+v, %v", got, err)
+	}
+}
+
+func TestStopAndStartKeepTheDefinition(t *testing.T) {
+	orig := bootstrapRetryDelay
+	bootstrapRetryDelay = time.Millisecond
+	defer func() { bootstrapRetryDelay = orig }()
+	for goos, verbs := range map[string][2]string{"darwin": {"bootout", "bootstrap"}, "linux": {"stop", "start"}} {
+		t.Run(goos, func(t *testing.T) {
+			running := true
+			r := &recorder{}
+			r.reply = func(c call) (string, error) {
+				switch {
+				case slices.Contains(c.args, verbs[0]):
+					running = false
+				case slices.Contains(c.args, verbs[1]):
+					running = true
+				case !running: // print, is-active
+					return "inactive", errors.New("not running")
+				}
+				return "active", nil
+			}
+			m := Manager{GOOS: goos, Home: t.TempDir(), UID: 501, Run: r.run}
+			if err := m.Stop(""); !errors.Is(err, ErrNotInstalled) {
+				t.Errorf("stop with nothing installed: %v", err)
+			}
+			if err := m.Start(""); !errors.Is(err, ErrNotInstalled) {
+				t.Errorf("start with nothing installed: %v", err)
+			}
+			if len(r.calls) != 0 {
+				t.Fatalf("ran %q for a service that is not installed", r.lines())
+			}
+			path, _ := m.DefinitionPath("")
+			os.MkdirAll(filepath.Dir(path), 0o755)
+			os.WriteFile(path, []byte("definition"), 0o644)
+
+			if err := m.Stop(""); err != nil || running {
+				t.Errorf("stop: %v, running %v", err, running)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Error("stop removed the definition")
+			}
+			if err := m.Start(""); err != nil || !running {
+				t.Errorf("start: %v, running %v", err, running)
+			}
+			n := len(r.calls)
+			if err := m.Start(""); err != nil || len(r.calls) != n+1 {
+				t.Errorf("starting a running service ran %q (%v)", r.lines()[n:], err)
+			}
+		})
+	}
+}
+
+func TestStopReportsAServiceThatKeepsRunning(t *testing.T) {
+	orig := bootstrapRetryDelay
+	bootstrapRetryDelay = time.Millisecond
+	defer func() { bootstrapRetryDelay = orig }()
+	m := Manager{GOOS: "darwin", Home: t.TempDir(), Run: (&recorder{}).run}
+	path, _ := m.DefinitionPath("")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, nil, 0o644)
+	if err := m.Stop(""); err == nil {
+		t.Error("want an error")
+	}
+}

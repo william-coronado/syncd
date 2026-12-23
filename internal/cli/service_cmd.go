@@ -79,6 +79,40 @@ var serviceStatusCmd = &cobra.Command{
 	},
 }
 
+var serviceStopCmd = &cobra.Command{
+	Use:   "stop",
+	Short: "Stop the watch service, keeping it installed",
+	Long: `Stop the watch service but keep its settings: 'syncd service start' brings it
+back, and so does your next login. To remove it, use 'syncd service uninstall'.`,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		m, err := newServiceManager()
+		if err != nil {
+			return err
+		}
+		if err := m.Stop(serviceName); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), "service stopped; it starts again with 'syncd service start' or at your next login")
+		return err
+	},
+}
+
+var serviceStartCmd = &cobra.Command{
+	Use:   "start",
+	Short: "Start an installed watch service that was stopped",
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		m, err := newServiceManager()
+		if err != nil {
+			return err
+		}
+		if err := m.Start(serviceName); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), "service started")
+		return err
+	},
+}
+
 func init() {
 	addWatchFlags(serviceInstallCmd, &serviceOpts)
 	// Always on for a service; not the user's to choose here.
@@ -86,7 +120,7 @@ func init() {
 	_ = serviceInstallCmd.Flags().MarkHidden("wait-for-remote")
 	serviceInstallCmd.Flags().StringVar(&serviceBin, "bin", "", "syncd executable the service runs (default: this one)")
 
-	for _, c := range []*cobra.Command{serviceInstallCmd, serviceUninstallCmd, serviceStatusCmd} {
+	for _, c := range []*cobra.Command{serviceInstallCmd, serviceUninstallCmd, serviceStatusCmd, serviceStopCmd, serviceStartCmd} {
 		c.Flags().StringVar(&serviceName, "name", "", "Service name, to run more than one (letters, digits, - and _)")
 		serviceCmd.AddCommand(c)
 	}
