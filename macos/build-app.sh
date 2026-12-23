@@ -2,7 +2,7 @@
 # Builds Syncd.app, the menu bar app, with the Command Line Tools alone.
 #
 #   macos/build-app.sh             build macos/Syncd.app
-#   macos/build-app.sh --install   also copy it to ~/Applications
+#   macos/build-app.sh --install   build it into ~/Applications instead
 #
 # The app runs the installed syncd; deploy/deploy.sh installs that. It is
 # signed ad hoc, so it is for the Mac that built it, and macOS may ask again
@@ -44,7 +44,6 @@ PLIST
 plutil -lint -s "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-echo "built $PWD/$app"
 
 if $install; then
     target="$HOME/Applications/Syncd.app"
@@ -60,5 +59,9 @@ if $install; then
     if [[ -e "$target" ]]; then mv "$target" "$target.old"; fi
     mv "$target.new" "$target"
     rm -rf "$target.old"
+    # One copy only: a second one here is easy to open by mistake, and goes stale.
+    rm -rf "$app"
     echo "installed $target (quit and reopen Syncd if it is running)"
+else
+    echo "built $PWD/$app"
 fi
