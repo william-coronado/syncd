@@ -26,6 +26,9 @@ type LoopConfig struct {
 	// db and log paths).
 	HealthPath string
 	Health     runtime.Health
+	// RequestPath, if set, is where `syncd sync-now` leaves a request for a
+	// whole-tree cycle (runtime.WriteSyncRequest).
+	RequestPath string
 }
 
 // Defaults substituted for a non-positive RemotePoll/DeepScan (see Run):
@@ -69,8 +72,10 @@ var newWatcher = NewWatcher
 //     safety net; it is the ONLY trigger that reconciles new empty
 //     directories and recursively-deleted local directories (see above), so
 //     it must not be disabled in production.
+//   - a request from `syncd sync-now` (cfg.RequestPath) -> the same full
+//     cycle as a remote poll.
 //
-// All three triggers are serialized through a single mutex so cycles never
+// All triggers are serialized through a single mutex so cycles never
 // overlap - concurrent scans/writes against the same manifest and files
 // would corrupt state. Each cycle re-checks the remote canary
 // (runtime.CheckRemoteCanary) before touching anything; if the canary check
@@ -130,6 +135,7 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 
 	healthBase := cfg.Health
 	healthBase.RemotePollSeconds = remotePoll.Seconds()
+	healthBase.AcceptsRequests = cfg.RequestPath != ""
 	health := newHealthRecorder(cfg.HealthPath, healthBase, p.Logger)
 	defer health.stop()
 
@@ -253,10 +259,23 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 		}
 	}
 
+	requests := watchRequests(ctx, cfg.RequestPath)
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+
+		case <-requests:
+			// Taken here, not by the goroutine that saw it, so a request
+			// made during a cycle still counts as waiting until its own
+			// cycle starts.
+			if id := runtime.TakeSyncRequest(cfg.RequestPath); id != "" {
+				p.Logger.Printf("watch: sync requested; running a full cycle")
+				reloadIgnore(false)
+				health.serve(id)
+				fullCycle(fs.HashIfChanged)
+			}
 
 		case batch, ok := <-batches:
 			if !ok {
@@ -306,6 +325,40 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 			fullCycle(fs.HashAlways)
 		}
 	}
+}
+
+// requestInterval is how often the loop looks for a sync request; a
+// variable for tests.
+var requestInterval = time.Second
+
+// watchRequests signals while a sync request is waiting at path, until ctx
+// is done. Looking for one local file costs next to nothing, and needs no
+// watch on a state directory that syncd itself writes to all the time.
+func watchRequests(ctx context.Context, path string) <-chan struct{} {
+	if path == "" {
+		return nil // a nil channel blocks forever in select
+	}
+	found := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(requestInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			if !runtime.SyncRequestWaiting(path) {
+				continue
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case found <- struct{}{}:
+			}
+		}
+	}()
+	return found
 }
 
 // manifestInitialized reports whether the pair already has a baseline (a

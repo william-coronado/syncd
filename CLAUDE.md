@@ -34,6 +34,10 @@ One cross-platform Go binary that merges two directory-sync tools:
   no lock, creates nothing. The daemon records `runtime.Health` in
   `<pair>.status.json` beside its lock at the start and end of every
   cycle (`watch.healthRecorder`); exits 0 healthy, 6 otherwise.
+- **`syncd sync-now`** (`app.SyncNow`) — ask a running watch daemon for a full
+  cycle: a request file beside the lock (`runtime.WriteSyncRequest`), taken by
+  the watch loop (`watchRequests`), its outcome in `Health.LastRequest`. A file,
+  not a signal: an older daemon ignores a file but dies of an unhandled signal.
 - **`syncd approve-deletes`** — let a watch daemon run one cycle it refused
   for exceeding `--max-delete`.
 - **`syncd restore`** — list (`app.ListTrash`) and copy back
@@ -211,7 +215,7 @@ remote view via `db.RemoteStatView`.
   (keep-both).
 - **State never syncs** (`app.ReservedStatePaths`, `fs.ReservedPath`): the
   default state dir, `watch`'s `--state-dir`, and every state file
-  (db + SQLite sidecars, log + `.old`, locks, approval/refusal/status files) that
+  (db + SQLite sidecars, log + `.old`, locks, approval/refusal/status/request files) that
   lies inside either root is reserved: `IgnoreMatcher.Reserve` excludes it
   before any rule (no `!` can re-include it), on both sides, in every scan
   and in the watcher. Keep new matcher call sites going through

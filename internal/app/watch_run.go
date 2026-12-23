@@ -50,6 +50,8 @@ type WatchConfig struct {
 	// knows of it (roots, db and log paths).
 	HealthPath string
 	Health     runtime.Health
+	// RequestPath, likewise, is where the loop looks for `syncd sync-now`.
+	RequestPath string
 }
 
 // WatchLoopFunc runs the actual event/poll/deep-scan loop (watch.Run) once
@@ -119,7 +121,7 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 	var stateFiles []string
 	stateFiles = append(stateFiles, SQLiteFiles(paths.DBPath)...)
 	stateFiles = append(stateFiles, paths.LogPath, paths.LogPath+".old", paths.LockPath, paths.ApprovePath,
-		paths.RefusalPath, paths.RefusalPath+".tmp", paths.HealthPath, runtime.HealthTempPath(paths.HealthPath))
+		paths.RefusalPath, paths.RefusalPath+".tmp", paths.HealthPath, runtime.HealthTempPath(paths.HealthPath), paths.RequestPath)
 	reserved, err := ReservedStatePaths([]string{cfg.LocalRoot, cfg.RemoteRoot}, []string{DefaultStateDir(), paths.StateDir, paths.TrashDir}, stateFiles)
 	if err != nil {
 		return err
@@ -188,6 +190,7 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 		return err
 	}
 	cfg.HealthPath = paths.HealthPath
+	cfg.RequestPath = paths.RequestPath
 	cfg.Health = runtime.Health{LocalRoot: cfg.LocalRoot, RemoteRoot: cfg.RemoteRoot, DBPath: absOrRaw(paths.DBPath), LogPath: absOrRaw(paths.LogPath)}
 	if len(reserved) > 0 {
 		logger.Printf("syncd watch: state inside a root is excluded from sync: %s", reservedList(reserved))

@@ -406,6 +406,23 @@ The state is the first of these that applies:
 
 Exit status: `0` healthy, `6` any other state, `1` could not run.
 
+### `syncd sync-now` — sync a watched pair immediately
+
+```bash
+syncd sync-now --local ~/dev --remote /Volumes/dev --wait
+```
+
+Asks the running `syncd watch` daemon to run a whole-tree cycle now instead of
+at its next remote poll. (`syncd sync` is refused on a watched pair, because the
+daemon holds its lock.) A cycle already running finishes first. The canary check
+and `--max-delete` apply as in any other cycle.
+
+Without `--wait` it returns once the request is left; with it, it reports how
+that cycle went (`--json` for one JSON document, `--timeout` to give up, which
+withdraws a request not yet taken). Exit status: 0 requested or succeeded, 6 the
+cycle did not succeed, 1 no running daemon, or it stopped waiting. A daemon
+started before this command existed must be restarted first.
+
 ### `syncd service` — run `watch` in the background
 
 ```bash

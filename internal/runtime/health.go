@@ -35,6 +35,10 @@ type Health struct {
 	// LastFullSuccess is when a whole-tree cycle last finished with no
 	// error and no failed operation: both trees were last known in sync.
 	LastFullSuccess *time.Time `json:"last_full_success,omitempty"`
+	// AcceptsRequests: this daemon serves `syncd sync-now`.
+	AcceptsRequests bool `json:"accepts_requests"`
+	// LastRequest is the last requested cycle that ended.
+	LastRequest *RequestInfo `json:"last_request,omitempty"`
 	// RemoteAvailable is whether the remote canary was readable at the
 	// last cycle; RemoteError says why not.
 	RemoteAvailable bool   `json:"remote_available"`
@@ -45,6 +49,12 @@ type Health struct {
 	// ConflictsResolved counts conflicts (changed on both sides) this
 	// daemon has resolved by keeping both versions.
 	ConflictsResolved int `json:"conflicts_resolved"`
+}
+
+// RequestInfo is a cycle run because `syncd sync-now` asked for it.
+type RequestInfo struct {
+	ID    string    `json:"id"`
+	Cycle CycleInfo `json:"cycle"`
 }
 
 // CycleInfo describes one cycle.

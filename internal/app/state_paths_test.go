@@ -561,6 +561,9 @@ func TestRunWatch_ExcludesStatusFilesBesideLockInsideRoot(t *testing.T) {
 		}
 		writeTestFile(t, cfg.HealthPath, "{}")
 		writeTestFile(t, runtime.HealthTempPath(cfg.HealthPath), "{}")
+		if _, _, err := runtime.WriteSyncRequest(cfg.RequestPath); err != nil {
+			t.Error(err)
+		}
 		_, _, err := RunRobustOnce(ctx, p)
 		return err
 	})
@@ -570,4 +573,6 @@ func TestRunWatch_ExcludesStatusFilesBesideLockInsideRoot(t *testing.T) {
 	assertExists(t, filepath.Join(remote, "doc.txt"))
 	assertAbsent(t, filepath.Join(remote, "pair.status.json"))
 	assertAbsent(t, filepath.Join(remote, "pair.status.json.tmp"))
+	assertExists(t, filepath.Join(local, "pair.sync-now"))
+	assertAbsent(t, filepath.Join(remote, "pair.sync-now"))
 }

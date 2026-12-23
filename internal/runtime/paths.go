@@ -38,6 +38,9 @@ type RuntimePaths struct {
 	// HealthPath is where the watch daemon records its health for `syncd
 	// status` (see Health).
 	HealthPath string
+	// RequestPath is where `syncd sync-now` asks the watch daemon for a
+	// cycle (see WriteSyncRequest).
+	RequestPath string
 }
 
 // ResolvePaths resolves cfg's state locations, creating the state
@@ -92,6 +95,7 @@ func LocatePaths(cfg Config) (RuntimePaths, error) {
 		ApprovePath: strings.TrimSuffix(lockPath, ".lock") + ".approve-deletes",
 		RefusalPath: strings.TrimSuffix(lockPath, ".lock") + ".refused-deletes",
 		HealthPath:  strings.TrimSuffix(lockPath, ".lock") + ".status.json",
+		RequestPath: strings.TrimSuffix(lockPath, ".lock") + ".sync-now",
 	}, nil
 }
 
