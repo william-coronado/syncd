@@ -174,6 +174,39 @@ private final class ManualRun: SyncRun {
         state.choose(folder: "/a", known: known) // known: with its state directory
         #expect(state.root == known[0] && state.roots(known: known).count == 2)
     }
+
+    /// Going back to a folder lists it again; the first listing, still on its
+    /// way, must not replace the newer one.
+    @Test func anOlderListingDoesNotReplaceANewerOne() async throws {
+        let fake = try FakeSyncd(#"""
+        if [ ! -e first ]; then
+          touch first; until [ -e release ]; do sleep 0.02; done
+          echo '{"versions":[]}'
+        else
+          echo '{"versions":[{"id":"1","path":"a","size":1,"day":"d","modified":"2026-12-23T09:51:26Z"}]}'
+        fi
+        """#)
+        defer { fake.remove() }
+        let state = RestoreModel(client: { fake.client })
+        state.root = AppModel.TrashRoot(path: "/x")
+        let first = Task { await state.load() }
+        try await eventually { FileManager.default.fileExists(atPath: fake.directory.path + "/first") }
+        await state.load()
+        #expect(state.listing?.versions.count == 1)
+        try Data().write(to: fake.directory.appendingPathComponent("release"))
+        await first.value
+        #expect(state.listing?.versions.count == 1)
+    }
+
+    /// Only a folder chosen by hand may have its trash somewhere else.
+    @Test func saysWhereItLooked() {
+        let state = RestoreModel(client: { throw SyncdError.notFound })
+        let known = [AppModel.TrashRoot(path: "/a")]
+        state.choose(folder: "/a", known: known)
+        #expect(!state.emptyNote.contains("--state-dir"))
+        state.choose(folder: "/gone", known: known)
+        #expect(state.emptyNote.contains("--state-dir"))
+    }
 }
 
 @Suite struct ConditionTests {
@@ -208,6 +241,19 @@ private final class ManualRun: SyncRun {
         var tracker = AttentionTracker()
         #expect(tracker.update([pair("failing")]).isEmpty)
         #expect(tracker.update([pair("failing")]).isEmpty)
+    }
+}
+
+@Suite struct PairServiceTests {
+    /// A service whose state is unknown can be told either.
+    @Test func whatItCanBeTold() throws {
+        func service(_ json: String) throws -> PairService { try decodeSyncd(PairService.self, from: Data(json.utf8)) }
+        let loaded = try service(#"{"name":"","loaded":true,"state":"loaded"}"#)
+        #expect(loaded.canStop && !loaded.canStart)
+        let stopped = try service(#"{"name":"","loaded":false}"#) // from an older syncd
+        #expect(!stopped.canStop && stopped.canStart)
+        let unknown = try service(#"{"name":"","loaded":false,"state":"unknown"}"#)
+        #expect(unknown.canStop && unknown.canStart)
     }
 }
 
