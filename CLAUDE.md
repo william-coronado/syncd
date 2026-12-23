@@ -86,8 +86,8 @@ committing. This project was built test-first; keep that.
 
 CI (`.github/workflows/ci.yml`) runs gofmt, build, vet, `go test` and
 `go test -race` on native ubuntu and macOS runners, cross-builds
-darwin/linux × amd64/arm64, and runs `govulncheck`, on every pull request and
-push to `main`. Tests must use temporary directories only: CI has no NAS,
+darwin/linux × amd64/arm64, tests the menu bar app on macOS, and runs
+`govulncheck`, on every pull request and push to `main`. Tests must use temporary directories only: CI has no NAS,
 credentials or deploy access.
 
 ## Architecture
@@ -155,6 +155,17 @@ the `HashIfChanged` cache.
 **Manifest remote stat**: `file_manifest.remote_size/remote_mtime` (NULL =
 same as local) key the remote side's `HashIfChanged` cache; scanners get the
 remote view via `db.RemoteStatView`.
+
+**Menu bar app** (`macos/`, its own SwiftPM package): `SyncdKit` runs the
+installed `syncd` and holds all the logic and tests; `SyncdBar` is views only.
+No sync logic in Swift: if the app needs to know or do something new, add it
+to the CLI's JSON first. Test with
+`cd macos && SYNCD_BIN=/path/to/syncd swift test` (without `SYNCD_BIN` the
+tests against the real binary are skipped). It must build with the Command
+Line Tools alone, which lack SwiftUI's macro plugin: no `@State`, no
+`#Preview`; keep view state in an `ObservableObject`. An interactive sync is
+not covered by `--max-delete`, so `DeletionRisk` asks a second time instead:
+keep it.
 
 ## Invariants & conventions (do not break)
 
