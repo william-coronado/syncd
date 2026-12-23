@@ -75,16 +75,20 @@ public final class SyncSession: ObservableObject {
         }
     }
 
+    /// Follows one run to its end. A run's process outlives its result for a
+    /// moment, in which another may begin: from then on this one has no say.
     private func follow(_ run: SyncRun) async {
+        var failure = "syncd stopped without reporting a result."
         do {
-            for try await event in run.events {
+            for try await event in run.events where run === self.run {
                 handle(event)
             }
-            if isActive { phase = .failed("syncd stopped without reporting a result.") }
         } catch {
-            // A result already shown says more than how the process ended.
-            if isActive { phase = .failed(error.localizedDescription) }
+            failure = error.localizedDescription
         }
+        guard run === self.run else { return }
+        // A result already shown says more than how the process ended.
+        if isActive { phase = .failed(failure) }
         self.run = nil
     }
 
@@ -116,12 +120,11 @@ public struct DeletionRisk: Equatable, Sendable {
         left = plan.counts["delete_left"] ?? 0
         right = plan.counts["delete_right"] ?? 0
         func large(_ deletes: Int, of total: Int?) -> Bool {
-            if deletes > 100 { return true }
             // Without a total, any deletion is worth asking about.
             guard let total else { return deletes > 0 }
             return deletes * 2 > total
         }
-        isLarge = large(left, of: plan.files?.left) || large(right, of: plan.files?.right)
+        isLarge = left + right > 100 || large(left, of: plan.files?.left) || large(right, of: plan.files?.right)
     }
 
     public var total: Int { left + right }

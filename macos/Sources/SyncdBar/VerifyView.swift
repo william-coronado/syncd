@@ -51,6 +51,7 @@ struct VerifyView: View {
                 PathList(title: "Only on the share", paths: report.onlyRight)
                 PathList(title: "Different content", paths: report.mismatched)
                 PathList(title: "Could not be read", paths: report.unreadable.map(\.path))
+                PathList(title: "Not compared: syncd never syncs links and special files", paths: report.skipped.map(\.path))
             } else if let error = run.error {
                 Text(error).textSelection(.enabled)
             } else {

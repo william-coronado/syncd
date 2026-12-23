@@ -486,7 +486,8 @@ open ~/Applications/Syncd.app
   Nothing changes until you confirm, and what runs is the plan you saw. A plan
   that deletes more than 50% of a side, or more than 100 files, asks twice.
 - **Refused deletions**: review and approve exactly the refusal shown.
-- **Restore**: search the trash and copy a version back, here or elsewhere.
+- **Restore**: search the trash of a watched, job or other folder and copy a
+  version back, here or elsewhere.
 - **Settings**: add and remove jobs, open at login, and the path of `syncd` if
   it is not in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`.
 

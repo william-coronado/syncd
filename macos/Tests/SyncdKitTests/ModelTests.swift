@@ -98,6 +98,84 @@ import Testing
     }
 }
 
+/// A run whose events the test sends itself.
+private final class ManualRun: SyncRun {
+    let events: AsyncThrowingStream<SyncEvent, Error>
+    let send: AsyncThrowingStream<SyncEvent, Error>.Continuation
+    init() { (events, send) = AsyncThrowingStream.makeStream() }
+    func answer(_ yes: Bool) {}
+    func interrupt() {}
+}
+
+@MainActor @Suite struct RunAgainTests {
+    /// The first run's process ends after the second began.
+    @Test func anEndedRunDoesNotTouchTheNext() async throws {
+        func decoded(_ name: String, _ status: String) throws -> SyncEvent {
+            try decodeSyncd(SyncEvent.self, from: Data(event(name, #""job":"# + report(status)).utf8))
+        }
+        var runs = [ManualRun(), ManualRun()]
+        let (first, second) = (runs[0], runs[1])
+        let session = SyncSession(jobName: "j") { _ in runs.removeFirst() }
+        session.begin()
+        first.send.yield(try decoded("result", "no_changes"))
+        try await eventually { !session.isActive }
+        session.begin()
+        first.send.yield(try decoded("result", "failed"))
+        first.send.finish(throwing: SyncdError.failed("late"))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(session.phase == .scanning)
+        second.send.yield(try decoded("plan", "planned"))
+        try await eventually { session.phase != .scanning }
+        guard case .awaitingConfirmation = session.phase else { Issue.record("phase = \(session.phase)"); return }
+        session.confirm()
+        second.send.yield(try decoded("result", "completed"))
+        second.send.finish()
+        try await eventually { !session.isActive }
+        guard case .finished(let report) = session.phase else { Issue.record("phase = \(session.phase)"); return }
+        #expect(report.status == "completed")
+    }
+}
+
+@MainActor @Suite struct RestoreTests {
+    /// The answer to "Replace it?" is about the file that was asked about,
+    /// whatever is selected by then.
+    @Test func replacesTheFileThatWasAskedAbout() async throws {
+        let fake = try FakeSyncd(#"""
+        case "$*" in
+          *--list*) echo '{"versions":[{"id":"1","path":"a","size":1,"day":"d","modified":"2026-12-23T09:51:26Z"},{"id":"2","path":"b","size":1,"day":"d","modified":"2026-12-23T09:51:26Z"}]}';;
+          *--force*) echo "$@" >> calls; echo '{"destination":"/x/a"}';;
+          *) echo "$@" >> calls; echo 'destination exists' >&2; exit 1;;
+        esac
+        """#)
+        defer { fake.remove() }
+        let state = RestoreModel(client: { fake.client })
+        state.root = AppModel.TrashRoot(path: "/x", stateDir: "/s")
+        await state.load()
+        state.selection = "1"
+        await state.restoreSelected()
+        let conflict = try #require(state.conflict)
+        #expect(state.isConfirmingReplace && conflict.version.path == "a")
+        state.selection = "2"
+        state.root = AppModel.TrashRoot(path: "/y")
+        await state.replace(conflict)
+        #expect(state.message == "Restored to /x/a")
+        #expect(fake.text("calls") == """
+        restore --json --root /x --path=a --version=1 --state-dir /s
+        restore --json --root /x --path=a --version=1 --state-dir /s --force
+
+        """)
+    }
+
+    @Test func offersFoldersChosenByHand() {
+        let known = [AppModel.TrashRoot(path: "/a", stateDir: "/s")]
+        let state = RestoreModel(client: { throw SyncdError.notFound })
+        state.choose(folder: "/gone", known: known)
+        #expect(state.root?.path == "/gone" && state.roots(known: known).map(\.path) == ["/a", "/gone"])
+        state.choose(folder: "/a", known: known) // known: with its state directory
+        #expect(state.root == known[0] && state.roots(known: known).count == 2)
+    }
+}
+
 @Suite struct ConditionTests {
     @Test func conditions() {
         #expect(pair("healthy").condition == .ok)
@@ -167,12 +245,51 @@ import Testing
         #expect(model.actionError == "l: disk full")
         await model.setService(of: pair, running: false)
         #expect(fake.text("calls") == """
-        sync-now --wait --json --local /l --remote /r
+        sync-now --wait --timeout=10m --json --local /l --remote /r
         approve-deletes --json --fingerprint seen --local /l --remote /r
-        sync-now --wait --json --local /l --remote /r
+        sync-now --wait --timeout=10m --json --local /l --remote /r
         service stop --name=nas
 
         """)
+    }
+
+    /// A broken config file says so, and leaves the pairs alone.
+    @Test func jobsFailureKeepsThePairs() async throws {
+        let fake = try FakeSyncd(#"""
+        case "$1 $2" in
+          "status --all") echo '{"version":1,"problems":[],"pairs":[{"local":"/l","remote":"/r","state":"healthy","summary":"ok"}]}';;
+          "jobs list") [ -e fixed ] || { echo 'bad config' >&2; exit 1; }; echo '{"config":"c","jobs":[]}';;
+        esac
+        """#)
+        defer { fake.remove() }
+        let model = AppModel(makeClient: { fake.client })
+        await model.refresh()
+        #expect(model.pairs.count == 1 && model.trouble == nil && model.jobsTrouble == "bad config")
+        try Data().write(to: fake.directory.appendingPathComponent("fixed"))
+        await model.refresh()
+        #expect(model.jobsTrouble == nil)
+    }
+
+    /// A refresh that read the jobs before one was added must not undo it.
+    @Test func refreshDoesNotBringBackOlderJobs() async throws {
+        let fake = try FakeSyncd(#"""
+        case "$1 $2" in
+          "status --all") echo '{"version":1,"problems":[],"pairs":[]}';;
+          "jobs add") touch added; echo '{"name":"n","left":"/l","right":"/r","mode":"update"}';;
+          "jobs list")
+            if [ -e added ]; then echo '{"config":"c","jobs":[{"name":"n","left":"/l","right":"/r","mode":"update"}]}'
+            else touch listing; until [ -e release ]; do sleep 0.02; done; echo '{"config":"c","jobs":[]}'; fi;;
+        esac
+        """#)
+        defer { fake.remove() }
+        let model = AppModel(makeClient: { fake.client })
+        let refresh = Task { await model.refresh() }
+        try await eventually { FileManager.default.fileExists(atPath: fake.directory.path + "/listing") }
+        try await model.add(SyncJob(name: "n", left: "/l", right: "/r", mode: "update"))
+        #expect(model.jobs.map(\.name) == ["n"])
+        try Data().write(to: fake.directory.appendingPathComponent("release"))
+        await refresh.value
+        #expect(model.jobs.map(\.name) == ["n"])
     }
 
     @Test func missingSyncdIsTrouble() async {

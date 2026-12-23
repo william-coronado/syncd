@@ -22,7 +22,11 @@ struct PanelView: View {
                 SectionTitle("Jobs")
                 ForEach(model.jobs) { JobRow(job: $0) }
             }
-            if model.hasLoaded, model.trouble == nil, model.pairs.isEmpty, model.jobs.isEmpty {
+            if let trouble = model.jobsTrouble {
+                Text("The jobs could not be read: \(trouble)").font(.caption).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if model.hasLoaded, model.trouble == nil, model.jobsTrouble == nil, model.pairs.isEmpty, model.jobs.isEmpty {
                 Text("Nothing to sync yet. Add a job in Settings, or watch a folder with “syncd service install”.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -43,7 +47,6 @@ struct PanelView: View {
             Divider()
             HStack {
                 Button("Restore…") { openWindow.front(WindowID.restore) }
-                    .disabled(model.trashRoots.isEmpty)
                 Spacer()
                 Button("Settings…") {
                     openSettings()

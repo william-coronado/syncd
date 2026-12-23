@@ -2,65 +2,26 @@ import AppKit
 import SwiftUI
 import SyncdKit
 
-@MainActor
-final class RestoreState: ObservableObject {
-    @Published var root: AppModel.TrashRoot?
-    @Published var search = ""
-    @Published var selection: TrashVersion.ID?
-    @Published var isConfirmingReplace = false
-    @Published private(set) var listing: TrashListing?
-    @Published private(set) var message: String?
-    @Published private(set) var isWorking = false
-
-    var shown: [TrashVersion] {
-        let versions = listing?.versions ?? []
-        return search.isEmpty ? versions : versions.filter { $0.path.localizedCaseInsensitiveContains(search) }
-    }
-
-    var selected: TrashVersion? { shown.first { $0.id == selection } }
-
-    func load(_ model: AppModel) async {
-        listing = nil
-        selection = nil
-        message = nil
-        guard let root else { return }
-        do {
-            let found = try await model.client().trash(root: root.path, stateDir: root.stateDir)
-            if root == self.root { listing = found } // not another root's, chosen meanwhile
-        } catch {
-            // Choosing another folder cancels this load; that is no error.
-            if root == self.root, !Task.isCancelled { message = error.localizedDescription }
-        }
-    }
-
-    func restore(_ version: TrashVersion, _ model: AppModel, to destination: String? = nil, replacing: Bool = false) async {
-        guard let root else { return }
-        isWorking = true
-        defer { isWorking = false }
-        do {
-            let path = try await model.client().restore(version, root: root.path, stateDir: root.stateDir, to: destination, replacing: replacing)
-            message = "Restored to \(path)"
-        } catch {
-            if destination == nil, !replacing, error.localizedDescription.contains("destination exists") {
-                isConfirmingReplace = true
-            } else {
-                message = error.localizedDescription
-            }
-        }
-    }
-}
-
 /// Files syncd deleted and kept, and a way to get them back.
 struct RestoreView: View {
     @ObservedObject var model: AppModel
-    @StateObject private var state = RestoreState()
+    @StateObject private var state: RestoreModel
+
+    init(model: AppModel) {
+        self.model = model
+        _state = StateObject(wrappedValue: RestoreModel(client: { try model.client() }))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Picker("Folder", selection: $state.root) {
-                    ForEach(model.trashRoots) { Text($0.path).tag(Optional($0)) }
+                    ForEach(state.roots(known: model.trashRoots)) { Text($0.path).tag(Optional($0)) }
                 }
+                Button("Other Folder…") {
+                    if let path = chooseFolder() { state.choose(folder: path, known: model.trashRoots) }
+                }
+                .help("A folder that is no longer watched or in a job")
                 TextField("Search", text: $state.search).frame(maxWidth: 180)
             }
             Table(state.shown, selection: $state.selection) {
@@ -79,11 +40,10 @@ struct RestoreView: View {
                 Spacer()
                 Button("Restore As…") {
                     guard let version = state.selected, let path = chooseDestination(for: version) else { return }
-                    Task { await state.restore(version, model, to: path) }
+                    Task { await state.restoreSelected(to: path) }
                 }
                 Button("Restore") {
-                    guard let version = state.selected else { return }
-                    Task { await state.restore(version, model) }
+                    Task { await state.restoreSelected() }
                 }
                 .keyboardShortcut(.defaultAction)
             }
@@ -92,16 +52,21 @@ struct RestoreView: View {
         .padding(16)
         .frame(minWidth: 560, minHeight: 320)
         .onAppear { if state.root == nil { state.root = model.trashRoots.first } }
-        .task(id: state.root) { await state.load(model) }
-        .confirmationDialog("A file with this name is there now. Replace it?", isPresented: $state.isConfirmingReplace) {
-            Button("Replace", role: .destructive) {
-                guard let version = state.selected else { return }
-                Task { await state.restore(version, model, replacing: true) }
-            }
+        .task(id: state.root) { await state.load() }
+        .confirmationDialog("A file with this name is there now. Replace it?", isPresented: $state.isConfirmingReplace, presenting: state.conflict) { conflict in
+            Button("Replace", role: .destructive) { Task { await state.replace(conflict) } }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("syncd keeps the current file in its trash first.")
+        } message: { conflict in
+            Text("\(conflict.version.path)\nsyncd keeps the current file in its trash first.")
         }
+    }
+
+    private func chooseFolder() -> String? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Choose the folder syncd deleted files from."
+        return panel.runModal() == .OK ? panel.url?.path : nil
     }
 
     private func chooseDestination(for version: TrashVersion) -> String? {
