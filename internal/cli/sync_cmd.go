@@ -42,6 +42,7 @@ var (
 	syncNoTrash   bool
 	syncTrashDays int
 	syncJSON      bool
+	syncEvents    bool
 )
 
 // syncCmd is the ad-hoc/fast path of the merged tool: `syncd sync`. It runs
@@ -75,6 +76,7 @@ func init() {
 	syncCmd.Flags().BoolVar(&syncNoTrash, "no-trash", false, noTrashUsage)
 	syncCmd.Flags().IntVar(&syncTrashDays, "trash-days", defaultTrashDays, trashDaysUsage)
 	syncCmd.Flags().BoolVar(&syncJSON, "json", false, "Print one JSON document describing every job (plan, outcome, failures) on stdout; summaries, prompts and errors go to stderr")
+	syncCmd.Flags().BoolVar(&syncEvents, "events", false, "For a program driving one job: print one JSON event per line on stdout (the plan awaiting confirmation, progress, the result) and read the answer to the plan from stdin")
 
 	rootCmd.AddCommand(syncCmd)
 }
@@ -114,8 +116,14 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 	if syncTrashDays < 0 {
 		return errors.New("--trash-days must be >= 0")
 	}
-	if syncJSON {
-		// stdout carries only the JSON document: every pterm message
+	if syncEvents && syncJSON {
+		return errors.New("--events and --json cannot be used together")
+	}
+	if syncEvents && len(jobs) != 1 {
+		return fmt.Errorf("--events runs exactly one job, not %d; pick one with --job", len(jobs))
+	}
+	if syncJSON || syncEvents {
+		// stdout carries only JSON: every pterm message
 		// (warnings, per-job notices) goes to stderr, unstyled.
 		pterm.SetDefaultOutput(os.Stderr)
 		pterm.DisableStyling()
@@ -144,7 +152,7 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	return runSyncJobs(ctx, jobs, syncRunOptions{
+	ropts := syncRunOptions{
 		JSON:       syncJSON,
 		Stdout:     cmd.OutOrStdout(),
 		Stdin:      cmd.InOrStdin(),
@@ -154,7 +162,11 @@ func runSyncCmd(cmd *cobra.Command, _ []string) error {
 		JobsDBPath: jobsDBPath,
 		MaxDelete:  maxDelete,
 		Trash:      trash,
-	})
+	}
+	if syncEvents {
+		return runSyncEvents(ctx, jobs[0], ropts)
+	}
+	return runSyncJobs(ctx, jobs, ropts)
 }
 
 // applyHashMode fits jobs to --hash (WIL-10). The hash engine always
@@ -212,6 +224,8 @@ type syncRunOptions struct {
 	Stdout io.Writer
 	// confirm replaces the interactive prompt (tests, --json).
 	confirm func(summary string) bool
+	// progress replaces the terminal progress bar (--events).
+	progress execute.ProgressSink
 }
 
 // syncJSONDocument is `syncd sync --json`'s output: one document for the
@@ -380,8 +394,8 @@ func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions, report *
 	// sit on screen forever without a Done() to stop it. Only build one for
 	// the fast path, which actually drives it - and never for --dry-run,
 	// which never executes anything for the bar to track.
-	var progress execute.ProgressSink
-	if !ropts.UseHash && !ropts.DryRun && !ropts.JSON {
+	progress := ropts.progress
+	if progress == nil && !ropts.UseHash && !ropts.DryRun && report == nil {
 		progress = newPtermProgressSink()
 	}
 
@@ -415,7 +429,7 @@ func runSyncJob(ctx context.Context, job SyncJob, ropts syncRunOptions, report *
 	if ropts.confirm != nil {
 		opts.Confirm = ropts.confirm
 	}
-	if ropts.JSON {
+	if report != nil {
 		opts.Report = report
 		opts.Out = os.Stderr
 		opts.Quiet = true

@@ -30,6 +30,9 @@ type JobReport struct {
 	// a dry run, a plan with nothing to do, a declined or refused run,
 	// and a run that failed or was cancelled before executing.
 	Executed bool `json:"executed"`
+	// Files is how many files the scan found on each side: what the plan's
+	// deletions are judged against. Nil if the job stopped before planning.
+	Files *SideCounts `json:"files,omitempty"`
 	// Counts is the number of planned actions per action name.
 	Counts map[string]int `json:"counts"`
 	// Actions is every planned action - the whole plan, never truncated.
@@ -54,10 +57,19 @@ type JobReport struct {
 	FailedOperations int `json:"failed_operations"`
 }
 
+// SideCounts is a number of files per side.
+type SideCounts struct {
+	Left  int `json:"left"`
+	Right int `json:"right"`
+}
+
 // JobStatus is a JobReport's outcome.
 type JobStatus string
 
 const (
+	// StatusPlanned: the plan is waiting for confirmation. Only the "plan"
+	// event of `syncd sync --events` carries it; no finished job does.
+	StatusPlanned JobStatus = "planned"
 	// StatusDryRun: --dry-run; Actions is the preview.
 	StatusDryRun JobStatus = "dry_run"
 	// StatusNoChanges: nothing to do (a two-way baseline may still have
@@ -116,6 +128,7 @@ func (r *JobReport) start(opts SyncOptions) {
 	}
 	r.DryRun = opts.DryRun
 	r.Status, r.Error, r.Executed, r.DeleteRefusal, r.FailedOperations = "", "", false, nil, 0
+	r.Files = nil
 	r.Counts = map[string]int{}
 	r.Actions, r.Conflicts, r.Unresolved = []ReportAction{}, []string{}, []string{}
 	r.Failures, r.Deferred = []ReportFailure{}, []ReportAction{}
@@ -161,6 +174,13 @@ func fastReportAction(t reconcile.FastTask) ReportAction {
 
 func robustReportAction(a reconcile.Action) ReportAction {
 	return ReportAction{Action: actionName(robustActionNames, string(a.Type)), Type: string(a.Type), Path: a.Path}
+}
+
+// scanned records how many files each side holds.
+func (r *JobReport) scanned(left, right int) {
+	if r != nil {
+		r.Files = &SideCounts{Left: left, Right: right}
+	}
 }
 
 // planFast records a fast plan.

@@ -404,6 +404,7 @@ func runFastOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) (err erro
 	// case-only rename, and fast state carries no hashes.
 	res := reconcile.FastCompare(opts.Mode, left, right, prev, skipped)
 	unresolved = res.Unresolved
+	opts.Report.scanned(len(left), len(right))
 	opts.Report.planFast(res.Tasks, res.Unresolved)
 
 	// --dry-run prints the same summary the interactive confirm would show
@@ -811,6 +812,7 @@ func runRobustOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 		skipped := mergeSkipSet(scans.Local, scans.Remote)
 		plan := reconcile.BuildPlan(scans.Local.Files, scans.Remote.Files, manifest, skipped)
 		dirOps := visibleDirOps(planDirectories(scans.Local.Dirs, scans.Remote.Dirs, dirBaseline, skipped))
+		opts.Report.scanned(len(scans.Local.Files), len(scans.Remote.Files))
 		opts.Report.planRobust(nonNoOpActions(plan), dirOps)
 		fmt.Fprintln(opts.out(), robustSummary(opts, nonNoOpActions(plan), dirOps...))
 		return nil
@@ -881,6 +883,7 @@ func runRobustOnce(ctx context.Context, sqlDB *sql.DB, opts SyncOptions) error {
 				onPlan(actions, dirOps)
 			}
 		},
+		OnScanned:      opts.Report.scanned,
 		OnActionFailed: onFailed,
 		OnDirOpFailed:  onDirFailed,
 	})

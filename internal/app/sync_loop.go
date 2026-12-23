@@ -66,6 +66,9 @@ type RobustParams struct {
 	// Rehash, if set, makes the next cycle that scans a path whose verified
 	// copy failed hash it afresh (see RehashSet). nil trusts the cache.
 	Rehash *RehashSet
+	// OnScanned, if set, is told how many files a full cycle's scan found on
+	// each side, before OnPlan.
+	OnScanned func(local, remote int)
 	// OnPlan, if set, is shown the same plan ConfirmPlan would be, before
 	// the delete limit is checked, so a refused plan is seen too. Full
 	// cycles only (RunRobustOnce).
@@ -293,6 +296,9 @@ func RunRobustOnce(ctx context.Context, p RobustParams) (reconcile.Plan, int, er
 	// same scan-time view the apply step always used), so the confirm can
 	// show directory operations too.
 	dirOps := planDirectories(scans.Local.Dirs, scans.Remote.Dirs, dirBaseline, skipped)
+	if p.OnScanned != nil {
+		p.OnScanned(len(localFiles), len(remoteFiles))
+	}
 	if p.OnPlan != nil {
 		p.OnPlan(execActions, visibleDirOps(dirOps))
 	}
