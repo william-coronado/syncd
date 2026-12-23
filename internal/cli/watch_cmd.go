@@ -173,13 +173,19 @@ func runWatchCmd(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	return runWatch(ctx, cfg)
+}
+
+// runWatch runs the daemon with the real watch loop.
+func runWatch(ctx context.Context, cfg app.WatchConfig) error {
 	return app.RunWatch(ctx, cfg, func(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg app.WatchConfig) error {
 		return watch.Run(ctx, p, matcher, watch.LoopConfig{
-			RemotePoll: cfg.RemotePoll,
-			DeepScan:   cfg.DeepScan,
-			Debounce:   cfg.Debounce,
-			HealthPath: cfg.HealthPath,
-			Health:     cfg.Health,
+			RemotePoll:  cfg.RemotePoll,
+			DeepScan:    cfg.DeepScan,
+			Debounce:    cfg.Debounce,
+			HealthPath:  cfg.HealthPath,
+			Health:      cfg.Health,
+			RequestPath: cfg.RequestPath,
 		})
 	})
 }

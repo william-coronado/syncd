@@ -1,0 +1,114 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"syncd/internal/app"
+	"syncd/internal/runtime"
+)
+
+func TestSyncNow_ServedByARunningDaemon(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	local, remote := t.TempDir(), t.TempDir()
+	writeFiles(t, remote, ".synclock", "from-remote")
+	pair := []string{"--local", local, "--remote", remote}
+	t.Cleanup(func() { syncNowOpts, syncNowTimeout, syncNowJSON = app.SyncNowOptions{}, 0, false })
+
+	if _, err := executeRoot(t, append([]string{"sync-now"}, pair...)...); !errors.Is(err, app.ErrDaemonNotRunning) {
+		t.Fatalf("without a daemon: err = %v", err)
+	}
+
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runWatch(ctx, app.WatchConfig{LocalRoot: local, RemoteRoot: remote, Silent: true, Workers: 1,
+			RemotePoll: time.Hour, DeepScan: time.Hour, Debounce: 20 * time.Millisecond})
+	}()
+	defer func() {
+		stop()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		rep, err := app.Status(ctx, app.StatusOptions{LocalRoot: local, RemoteRoot: remote})
+		if err == nil && rep.Daemon.Recorded {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the daemon did not start")
+		}
+	}
+
+	out, err := executeRoot(t, append([]string{"sync-now", "--wait", "--json", "--timeout", "30s"}, pair...)...)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var res app.SyncNowResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if res.RequestID == "" || res.Cycle == nil || res.Cycle.Kind != "full" || res.Cycle.Result != runtime.CycleOK {
+		t.Errorf("result = %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(local, "from-remote")); err != nil {
+		t.Error("the requested cycle did not sync")
+	}
+}
+
+// fakeDaemon records health as a live daemon (this process) that never
+// serves anything.
+func fakeDaemon(t *testing.T, mod func(*runtime.Health)) (local, remote string, paths runtime.RuntimePaths) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	local, _ = filepath.EvalSymlinks(t.TempDir())
+	remote, _ = filepath.EvalSymlinks(t.TempDir())
+	paths, err := runtime.ResolvePaths(runtime.Config{LocalRoot: local, RemoteRoot: remote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := runtime.Health{PID: os.Getpid(), LocalRoot: local, RemoteRoot: remote, Started: time.Now(), Heartbeat: time.Now(), AcceptsRequests: true}
+	if mod != nil {
+		mod(&h)
+	}
+	if err := runtime.WriteHealth(paths.HealthPath, h); err != nil {
+		t.Fatal(err)
+	}
+	return local, remote, paths
+}
+
+func TestSyncNow_TimeoutWithdrawsTheRequest(t *testing.T) {
+	local, remote, paths := fakeDaemon(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := app.SyncNow(ctx, app.SyncNowOptions{LocalRoot: local, RemoteRoot: remote, Wait: true}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v", err)
+	}
+	if runtime.SyncRequestWaiting(paths.RequestPath) {
+		t.Error("the abandoned request is still waiting")
+	}
+}
+
+func TestSyncNow_RefusesADaemonThatCannotServeIt(t *testing.T) {
+	stopped := time.Now()
+	for name, mod := range map[string]func(*runtime.Health){
+		"older": func(h *runtime.Health) { h.AcceptsRequests = false },
+		"ended": func(h *runtime.Health) { h.Stopped = &stopped },
+	} {
+		t.Run(name, func(t *testing.T) {
+			local, remote, paths := fakeDaemon(t, mod)
+			if _, err := app.SyncNow(context.Background(), app.SyncNowOptions{LocalRoot: local, RemoteRoot: remote}); err == nil {
+				t.Error("want an error")
+			}
+			if runtime.SyncRequestWaiting(paths.RequestPath) {
+				t.Error("left a request nobody will serve")
+			}
+		})
+	}
+}

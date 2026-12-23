@@ -16,7 +16,9 @@ type healthRecorder struct {
 	h      runtime.Health
 	logger *runtime.Logger
 	warned bool
-	now    func() time.Time
+	// request is the ID of the sync request the next cycle serves, if any.
+	request string
+	now     func() time.Time
 }
 
 func newHealthRecorder(path string, base runtime.Health, logger *runtime.Logger) *healthRecorder {
@@ -39,6 +41,13 @@ func (r *healthRecorder) write() {
 	if err := runtime.WriteHealth(r.path, r.h); err != nil && !r.warned {
 		r.warned = true
 		r.logger.Warn("watch: could not record health for 'syncd status'", map[string]any{"error": err.Error()})
+	}
+}
+
+// serve makes the next cycle the one sync request id asked for.
+func (r *healthRecorder) serve(id string) {
+	if r != nil {
+		r.request = id
 	}
 }
 
@@ -69,6 +78,10 @@ func (r *healthRecorder) end(result string, err error, out cycleOutcome) {
 	}
 	r.h.CycleRunning = nil
 	r.h.LastCycle = &c
+	if r.request != "" {
+		r.h.LastRequest = &runtime.RequestInfo{ID: r.request, Cycle: c}
+		r.request = ""
+	}
 	r.h.ConflictsResolved += out.conflicts
 	if result == runtime.CycleRemoteUnavailable {
 		r.h.RemoteAvailable = false
