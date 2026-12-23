@@ -24,6 +24,9 @@ One cross-platform Go binary that merges two directory-sync tools:
   from stdin: what the menu bar app drives. The plan is emitted from the
   confirm callback, so what is approved is what runs, under the lock. SIGPIPE
   is handled so a vanished reader cancels the run instead of killing it.
+- **`syncd jobs list|add|remove`** — edit the batch config through its YAML
+  tree (`internal/cli/config_edit.go`): comments survive, the result is parsed
+  back and compared before the file is replaced.
 - **`syncd verify`** — read-only BLAKE3 comparison of two trees
   (`app.Verify`): no writes, no db, no lock, no trash. Exits 0 identical,
   4 differences, 5 unreadable, 1 could not run.
