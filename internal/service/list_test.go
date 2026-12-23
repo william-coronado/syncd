@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -22,7 +24,7 @@ func TestListReadsBackWhatInstallWrote(t *testing.T) {
 				if strings.Contains(c.String(), "music") {
 					return "active", nil
 				}
-				return "inactive", errors.New("not loaded")
+				return stoppedReply(c)
 			}}
 			m := Manager{GOOS: goos, Home: home, UID: 501, Run: r.run}
 			if got, err := m.List(); err != nil || len(got) != 0 {
@@ -88,7 +90,7 @@ func TestStopAndStartKeepTheDefinition(t *testing.T) {
 				case slices.Contains(c.args, verbs[1]):
 					running = true
 				case !running: // print, is-active
-					return "inactive", errors.New("not running")
+					return stoppedReply(c)
 				}
 				return "active", nil
 			}
@@ -168,6 +170,67 @@ func TestStopAndListReportAnUnansweredQuery(t *testing.T) {
 				t.Errorf("list = %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+// launchctl also fails for other reasons than a service that is not loaded.
+func TestStopReportsAQueryThatFailed(t *testing.T) {
+	orig := bootstrapRetryDelay
+	bootstrapRetryDelay = 0
+	defer func() { bootstrapRetryDelay = orig }()
+	failures := 0
+	r := &recorder{}
+	r.reply = func(c call) (string, error) {
+		if slices.Contains(c.args, "print") && failures > 0 {
+			failures--
+			return "Input/output error", errors.New("exit status 5")
+		}
+		return stoppedReply(c)
+	}
+	m := Manager{GOOS: "darwin", Home: t.TempDir(), Run: r.run}
+	path, _ := m.DefinitionPath("")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, nil, 0o644)
+	failures = 1000
+	if err := m.Stop(""); err == nil || !strings.Contains(err.Error(), "could not confirm") {
+		t.Errorf("stop: %v", err)
+	}
+	if got, err := m.List(); err != nil || len(got) != 1 || got[0].LoadedErr == nil {
+		t.Errorf("list = %+v, %v", got, err)
+	}
+	failures = 2 // while it is being stopped, say
+	if err := m.Stop(""); err != nil {
+		t.Errorf("stop after passing failures: %v", err)
+	}
+}
+
+// A query given up on must not go on running: status --all is run every few
+// seconds.
+func TestListEndsTheQueryItGivesUpOn(t *testing.T) {
+	orig := listQueryTimeout
+	listQueryTimeout = 500 * time.Millisecond
+	defer func() { listQueryTimeout = orig }()
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho $$ > " + bin + "/pid\nexec sleep 60\n"
+	if err := os.WriteFile(filepath.Join(bin, "launchctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	m := Manager{GOOS: "darwin", Home: t.TempDir(), Run: ExecRunner}
+	path, _ := m.DefinitionPath("")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, nil, 0o644)
+	got, err := m.List()
+	if err != nil || len(got) != 1 || !errors.Is(got[0].LoadedErr, errNoAnswer) {
+		t.Fatalf("list = %+v, %v; want a query that was ended", got, err)
+	}
+	text, err := os.ReadFile(filepath.Join(bin, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(text)))
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("the command (pid %d) is still running: %v", pid, err)
 	}
 }
 

@@ -59,6 +59,17 @@ func ResolvePaths(cfg Config) (RuntimePaths, error) {
 // LocatePaths is ResolvePaths without creating anything, for a reader
 // such as `syncd status`.
 func LocatePaths(cfg Config) (RuntimePaths, error) {
+	return locatePaths(cfg, RootPairKey)
+}
+
+// LocatePathsUnresolved is LocatePaths without touching the roots, so it
+// never blocks on an unreachable share. Its lock name, and those derived from
+// it, are right only if the roots given are already resolved.
+func LocatePathsUnresolved(cfg Config) (RuntimePaths, error) {
+	return locatePaths(cfg, unresolvedPairKey)
+}
+
+func locatePaths(cfg Config, pairKey func(left, right string) (string, error)) (RuntimePaths, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return RuntimePaths{}, fmt.Errorf("resolve home directory: %w", err)
@@ -78,7 +89,7 @@ func LocatePaths(cfg Config) (RuntimePaths, error) {
 	}
 	lockPath := cfg.LockPath
 	if lockPath == "" {
-		name, err := defaultLockName(cfg.LocalRoot, cfg.RemoteRoot)
+		name, err := defaultLockName(cfg.LocalRoot, cfg.RemoteRoot, pairKey)
 		if err != nil {
 			return RuntimePaths{}, err
 		}
@@ -123,11 +134,11 @@ func defaultManifestDBName(localRoot, remoteRoot string) string {
 }
 
 // defaultLockName uses the same canonical, unordered identity as sync.
-func defaultLockName(localRoot, remoteRoot string) (string, error) {
+func defaultLockName(localRoot, remoteRoot string, pairKey func(left, right string) (string, error)) (string, error) {
 	if localRoot == "" && remoteRoot == "" {
 		return "sync.lock", nil
 	}
-	key, err := RootPairKey(localRoot, remoteRoot)
+	key, err := pairKey(localRoot, remoteRoot)
 	if err != nil {
 		return "", err
 	}

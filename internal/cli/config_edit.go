@@ -142,11 +142,13 @@ func editConfigJobs(path string, edit func(seq *yaml.Node, jobs []SyncJob) ([]Sy
 	if got, err := parseConfigJobs(buf.Bytes()); err != nil || !slices.Equal(got, want) {
 		return fmt.Errorf("config file %s could not be edited safely (does it use YAML anchors?); edit it by hand", path)
 	}
-	// An editor does not take our lock.
-	if now, err := os.ReadFile(path); err != nil && !errors.Is(err, os.ErrNotExist) || !bytes.Equal(now, old) {
-		return fmt.Errorf("config file %s changed while it was being edited; try again", path)
-	}
-	return replaceFile(path, buf.Bytes(), mode)
+	return replaceFile(path, buf.Bytes(), mode, func() error {
+		// An editor does not take our lock.
+		if now, err := os.ReadFile(path); err != nil && !errors.Is(err, os.ErrNotExist) || !bytes.Equal(now, old) {
+			return fmt.Errorf("%s changed while it was being edited; try again", path)
+		}
+		return nil
+	})
 }
 
 // configEditWait is how long an edit waits for another one to finish.
@@ -264,8 +266,10 @@ func parseConfigJobs(text []byte) ([]SyncJob, error) {
 	return jobs, nil
 }
 
-// replaceFile writes data to path through a temporary file and a rename.
-func replaceFile(path string, data []byte, mode os.FileMode) (err error) {
+// replaceFile writes data to path through a temporary file and a rename,
+// unless check fails. check runs last, right before the rename: writing the
+// temporary to disk takes far longer than either.
+func replaceFile(path string, data []byte, mode os.FileMode, check func() error) (err error) {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("write config file: %w", err)
@@ -278,6 +282,9 @@ func replaceFile(path string, data []byte, mode os.FileMode) (err error) {
 	}()
 	_, werr := f.Write(data)
 	if err := errors.Join(werr, f.Chmod(mode), f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if err := check(); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), path)

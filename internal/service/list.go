@@ -33,6 +33,9 @@ type Installed struct {
 // List found; a variable for tests.
 var listQueryTimeout = 3 * time.Second
 
+// listQueryGrace is how long List waits for a command it ended to be gone.
+const listQueryGrace = 250 * time.Millisecond
+
 // List returns the installed watch services, sorted by name.
 func (m Manager) List() ([]Installed, error) {
 	sample, err := m.DefinitionPath("")
@@ -91,21 +94,25 @@ func (m Manager) queryLoaded(services []Installed) {
 		loaded bool
 		err    error
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), listQueryTimeout)
+	defer cancel()
 	answers := make([]chan answer, len(services))
 	for i, s := range services {
 		answers[i] = make(chan answer, 1)
 		go func() {
-			loaded, err := m.loaded(s.Name)
+			loaded, err := m.loaded(ctx, s.Name)
 			answers[i] <- answer{loaded, err}
 		}()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), listQueryTimeout)
-	defer cancel()
+	// The commands end with ctx; wait a moment longer to see that they did,
+	// so that none is left running.
+	giveUp, stop := context.WithTimeout(context.Background(), listQueryTimeout+listQueryGrace)
+	defer stop()
 	for i := range services {
 		var a answer
 		select {
 		case a = <-answers[i]:
-		case <-ctx.Done():
+		case <-giveUp.Done():
 			a.err = fmt.Errorf("no answer within %s", listQueryTimeout)
 		}
 		services[i].Loaded = a.loaded
@@ -117,17 +124,13 @@ func (m Manager) queryLoaded(services []Installed) {
 
 // loaded reports whether the service is loaded (macOS) or active (Linux)
 // right now. An error means the service manager did not say.
-func (m Manager) loaded(name string) (bool, error) {
+func (m Manager) loaded(ctx context.Context, name string) (bool, error) {
 	if m.GOOS == "darwin" {
-		// It fails for a service that is not loaded.
-		_, err := m.Run("launchctl", "print", fmt.Sprintf("gui/%d/%s", m.UID, Label(name)))
-		if errors.Is(err, errNoAnswer) {
-			return false, err
-		}
-		return err == nil, nil
+		_, loaded, err := m.launchctlPrint(ctx, name)
+		return loaded, err
 	}
 	// It prints the state, and fails for any but active.
-	out, err := m.Run("systemctl", "--user", "is-active", UnitName(name))
+	out, err := m.Run(ctx, "systemctl", "--user", "is-active", UnitName(name))
 	switch strings.TrimSpace(out) {
 	case "active", "activating", "deactivating", "reloading", "refreshing":
 		return true, nil
@@ -148,9 +151,9 @@ func (m Manager) Stop(name string) error {
 	}
 	var out string
 	if m.GOOS == "darwin" {
-		out, _ = m.Run("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", m.UID, Label(name)))
+		out, _ = m.run("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", m.UID, Label(name)))
 	} else {
-		out, _ = m.Run("systemctl", "--user", "stop", UnitName(name))
+		out, _ = m.run("systemctl", "--user", "stop", UnitName(name))
 	}
 	// As in Uninstall, the outcome is what counts: the command also fails
 	// when there was nothing to stop.
@@ -172,14 +175,14 @@ func (m Manager) Start(name string) error {
 	}
 	if m.GOOS == "darwin" {
 		// bootstrap fails for a service already loaded.
-		if loaded, err := m.loaded(name); err != nil || loaded {
+		if loaded, err := m.loaded(context.Background(), name); err != nil || loaded {
 			return err
 		}
 		return m.bootstrap(fmt.Sprintf("gui/%d", m.UID), path)
 	}
 	// Nothing to check first: it leaves a running service alone, and waits
 	// for one that is still stopping before starting it again.
-	if out, err := m.Run("systemctl", "--user", "start", UnitName(name)); err != nil {
+	if out, err := m.run("systemctl", "--user", "start", UnitName(name)); err != nil {
 		return fmt.Errorf("systemctl --user start: %w: %s", err, out)
 	}
 	return nil

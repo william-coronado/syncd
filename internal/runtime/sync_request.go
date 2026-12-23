@@ -19,6 +19,12 @@ import (
 // never seen half-written. Only the daemon removes it, so the one it removes
 // is always the one it read.
 
+// SyncRequestProtocol is the version of the above: how a request is made and
+// how its outcome is reported. A daemon serves only its own, so change it
+// with either; sync-now then asks for a restart instead of waiting for an
+// answer that never comes.
+const SyncRequestProtocol = 2
+
 // WriteSyncRequest leaves a request at path and returns its ID. If one is
 // already waiting, that one's ID is returned instead: the cycle it gets
 // starts after this call too.

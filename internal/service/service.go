@@ -32,8 +32,9 @@ type Spec struct {
 	LogDir string
 }
 
-// Runner runs an external command and returns its combined output.
-type Runner func(name string, args ...string) (string, error)
+// Runner runs an external command, ending it when ctx is done, and returns
+// its combined output.
+type Runner func(ctx context.Context, name string, args ...string) (string, error)
 
 // commandTimeout bounds every service-manager command: a launchctl or
 // systemctl that hangs must not hang syncd with it.
@@ -49,8 +50,8 @@ const commandTimeout = 30 * time.Second
 //
 // The timeout starts before the program is looked up, so a slow PATH
 // search counts against it: Cmd.Start refuses to launch once it expired.
-func ExecRunner(name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+func ExecRunner(ctx context.Context, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	var cmd *exec.Cmd
 	switch name {
@@ -64,8 +65,8 @@ func ExecRunner(name string, args ...string) (string, error) {
 		return "", fmt.Errorf("refusing to run %q: not a service-manager command", name)
 	}
 	out, err := cmd.CombinedOutput()
-	if ctx.Err() == context.DeadlineExceeded {
-		return strings.TrimSpace(string(out)), fmt.Errorf("%w: %s did not finish within %s", errNoAnswer, name, commandTimeout)
+	if err != nil && ctx.Err() != nil {
+		return strings.TrimSpace(string(out)), fmt.Errorf("%w: %s did not finish in time", errNoAnswer, name)
 	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
@@ -84,6 +85,10 @@ type Manager struct {
 	Home string // the user's home directory
 	UID  int
 	Run  Runner
+}
+
+func (m Manager) run(name string, args ...string) (string, error) {
+	return m.Run(context.Background(), name, args...)
 }
 
 // Result reports what Install did.
@@ -167,7 +172,7 @@ func (m Manager) Install(spec Spec) (Result, error) {
 	if m.GOOS == "darwin" {
 		domain := fmt.Sprintf("gui/%d", m.UID)
 		// Unload a previous version first; "not loaded" is the normal case.
-		_, _ = m.Run("launchctl", "bootout", domain+"/"+Label(spec.Name))
+		_, _ = m.run("launchctl", "bootout", domain+"/"+Label(spec.Name))
 		if err := m.bootstrap(domain, path); err != nil {
 			return res, err
 		}
@@ -185,13 +190,13 @@ func (m Manager) Install(spec Spec) (Result, error) {
 		{"--user", "enable", unit},
 		{"--user", "restart", unit},
 	} {
-		if out, err := m.Run("systemctl", args...); err != nil {
+		if out, err := m.run("systemctl", args...); err != nil {
 			return res, fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, out)
 		}
 	}
 	res.Notes = append(res.Notes, "follow its output with: journalctl --user -u "+unit+" -f")
 	if user := os.Getenv("USER"); user != "" {
-		if out, err := m.Run("loginctl", "show-user", user, "-p", "Linger", "--value"); err == nil && strings.TrimSpace(out) == "no" {
+		if out, err := m.run("loginctl", "show-user", user, "-p", "Linger", "--value"); err == nil && strings.TrimSpace(out) == "no" {
 			res.Notes = append(res.Notes, "the service only runs while you are logged in; to start it at boot and keep it running after logout: sudo loginctl enable-linger "+user)
 		}
 	}
@@ -208,7 +213,7 @@ func (m Manager) bootstrap(domain, plist string) error {
 	var out string
 	var err error
 	for attempt := 0; attempt < 10; attempt++ {
-		if out, err = m.Run("launchctl", "bootstrap", domain, plist); err == nil {
+		if out, err = m.run("launchctl", "bootstrap", domain, plist); err == nil {
 			return nil
 		}
 		if errors.Is(err, errNoAnswer) {
@@ -240,9 +245,9 @@ func (m Manager) Uninstall(name string) (bool, error) {
 	// service was not loaded, so what is checked is the outcome.
 	var stopOut string
 	if m.GOOS == "darwin" {
-		stopOut, _ = m.Run("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", m.UID, Label(name)))
+		stopOut, _ = m.run("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", m.UID, Label(name)))
 	} else {
-		stopOut, _ = m.Run("systemctl", "--user", "disable", "--now", UnitName(name))
+		stopOut, _ = m.run("systemctl", "--user", "disable", "--now", UnitName(name))
 	}
 	running, err := m.stillRunning(name)
 	if err != nil {
@@ -255,7 +260,7 @@ func (m Manager) Uninstall(name string) (bool, error) {
 		return installed, fmt.Errorf("remove service definition: %w", err)
 	}
 	if m.GOOS == "linux" {
-		_, _ = m.Run("systemctl", "--user", "daemon-reload")
+		_, _ = m.run("systemctl", "--user", "daemon-reload")
 	}
 	return installed, nil
 }
@@ -264,13 +269,16 @@ func (m Manager) Uninstall(name string) (bool, error) {
 // (Linux), allowing a moment for a stop that is still in progress. An error
 // means the service manager did not say.
 func (m Manager) stillRunning(name string) (bool, error) {
+	var loaded bool
+	var err error
 	for attempt := 0; attempt < 10; attempt++ {
-		if loaded, err := m.loaded(name); err != nil || !loaded {
-			return false, err
+		loaded, err = m.loaded(context.Background(), name)
+		if errors.Is(err, errNoAnswer) || err == nil && !loaded {
+			break // each unanswered try could take commandTimeout
 		}
 		time.Sleep(bootstrapRetryDelay)
 	}
-	return true, nil
+	return loaded, err
 }
 
 // Status describes the service name in a few lines.
@@ -290,8 +298,11 @@ func (m Manager) Status(name string) (string, error) {
 	}
 
 	if m.GOOS == "darwin" {
-		out, err := m.Run("launchctl", "print", fmt.Sprintf("gui/%d/%s", m.UID, Label(name)))
+		out, loaded, err := m.launchctlPrint(context.Background(), name)
 		if err != nil {
+			return b.String(), err
+		}
+		if !loaded {
 			b.WriteString("state: not loaded\n")
 			return b.String(), nil
 		}
@@ -304,7 +315,7 @@ func (m Manager) Status(name string) (string, error) {
 	}
 
 	// `show` succeeds for an unknown unit too (LoadState=not-found).
-	out, err := m.Run("systemctl", "--user", "show", UnitName(name),
+	out, err := m.run("systemctl", "--user", "show", UnitName(name),
 		"-p", "LoadState", "-p", "UnitFileState", "-p", "ActiveState", "-p", "SubState", "-p", "MainPID", "-p", "ExecMainStatus")
 	if err != nil {
 		return b.String(), fmt.Errorf("systemctl show: %w: %s", err, out)
@@ -326,6 +337,20 @@ func (m Manager) Status(name string) (string, error) {
 		fmt.Fprintf(&b, "last exit code: %s\n", props["ExecMainStatus"])
 	}
 	return b.String(), nil
+}
+
+// launchctlPrint returns what launchd says about the service, and whether it
+// is loaded. An error means launchd did not say.
+func (m Manager) launchctlPrint(ctx context.Context, name string) (out string, loaded bool, err error) {
+	out, err = m.Run(ctx, "launchctl", "print", fmt.Sprintf("gui/%d/%s", m.UID, Label(name)))
+	switch {
+	case err == nil:
+		return out, true, nil
+	case !errors.Is(err, errNoAnswer) && strings.Contains(out, "Could not find "):
+		// The service, or (nobody is logged in) the domain it would be in.
+		return out, false, nil
+	}
+	return out, false, fmt.Errorf("launchctl print: %w: %s", err, out)
 }
 
 // launchctlField extracts a top-level "key = value" line from `launchctl

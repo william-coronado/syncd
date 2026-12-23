@@ -114,6 +114,18 @@ func TestFindPairs_PrefersTheServiceThatRuns(t *testing.T) {
 	}
 }
 
+func TestPairServiceState(t *testing.T) {
+	for want, s := range map[string]service.Installed{
+		"loaded":  {Loaded: true},
+		"stopped": {},
+		"unknown": {LoadedErr: errors.New("no answer")},
+	} {
+		if got := newPairService(s); got.State != want || got.Loaded != s.Loaded {
+			t.Errorf("service = %+v, want %s", got, want)
+		}
+	}
+}
+
 // One unreachable share must not hide the other pairs.
 func TestStatusOfAll_OnePairHangs(t *testing.T) {
 	orig := pairStatusTimeout

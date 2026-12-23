@@ -135,7 +135,9 @@ func Run(ctx context.Context, p app.RobustParams, matcher *fs.IgnoreMatcher, cfg
 
 	healthBase := cfg.Health
 	healthBase.RemotePollSeconds = remotePoll.Seconds()
-	healthBase.AcceptsRequests = cfg.RequestPath != ""
+	if cfg.RequestPath != "" {
+		healthBase.RequestProtocol = runtime.SyncRequestProtocol
+	}
 	health := newHealthRecorder(cfg.HealthPath, healthBase, p.Logger)
 	defer health.stop()
 

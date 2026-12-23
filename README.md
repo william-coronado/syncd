@@ -409,7 +409,8 @@ The state is the first of these that applies:
 `syncd status --all` finds the pairs itself: those of the installed watch
 services, plus any whose daemon recorded a status in the default state
 directory. With `--json` it prints `{"version", "pairs", "problems"}`; each pair
-is the report above plus `service` (`name`, `loaded`) and any `state_dir` or
+is the report above plus `service` (`name`, `loaded`, and `state`: `loaded`,
+`stopped`, or `unknown` if the service manager did not say) and any `state_dir` or
 `lock_path` its daemon runs with. A pair whose share does not answer within 5
 seconds is reported `unknown` rather than holding up the others.
 
