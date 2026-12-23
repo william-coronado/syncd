@@ -67,10 +67,10 @@ public final class RestoreModel: ObservableObject {
         guard let root else { return }
         do {
             let found = try await client().trash(root: root.path, stateDir: root.stateDir)
-            if load == loads { listing = found } // else another root was chosen meanwhile
+            if load == loads, root == self.root { listing = found } // else another was chosen meanwhile
         } catch {
             // Choosing another folder cancels this load; that is no error.
-            if load == loads, !Task.isCancelled { message = error.localizedDescription }
+            if load == loads, root == self.root, !Task.isCancelled { message = error.localizedDescription }
         }
     }
 

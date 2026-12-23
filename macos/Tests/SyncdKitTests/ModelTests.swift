@@ -198,6 +198,24 @@ private final class ManualRun: SyncRun {
         #expect(state.listing?.versions.count == 1)
     }
 
+    /// The root changes a moment before its own listing starts: one arriving
+    /// in between belongs to the root before.
+    @Test func aListingIsNotShownForAnotherFolder() async throws {
+        let fake = try FakeSyncd(#"""
+        touch first; until [ -e release ]; do sleep 0.02; done
+        echo '{"versions":[{"id":"1","path":"a","size":1,"day":"d","modified":"2026-12-23T09:51:26Z"}]}'
+        """#)
+        defer { fake.remove() }
+        let state = RestoreModel(client: { fake.client })
+        state.root = AppModel.TrashRoot(path: "/x")
+        let first = Task { await state.load() }
+        try await eventually { FileManager.default.fileExists(atPath: fake.directory.path + "/first") }
+        state.root = AppModel.TrashRoot(path: "/y")
+        try Data().write(to: fake.directory.appendingPathComponent("release"))
+        await first.value
+        #expect(state.listing == nil)
+    }
+
     /// Only a folder chosen by hand may have its trash somewhere else.
     @Test func saysWhereItLooked() {
         let state = RestoreModel(client: { throw SyncdError.notFound })
