@@ -61,7 +61,7 @@ var jobsAddCmd = &cobra.Command{
 		if jobsJSON {
 			return encodeJSON(cmd.OutOrStdout(), jobEntry(job))
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "added %q to %s\n", job.Name, path)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "added %q to %s\n", job.Name, displayName(path))
 		return err
 	},
 }
@@ -78,7 +78,7 @@ var jobsRemoveCmd = &cobra.Command{
 		if err := removeConfigJob(path, jobsName); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "removed %q from %s\n", jobsName, path)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "removed %q from %s\n", jobsName, displayName(path))
 		return err
 	},
 }
@@ -131,13 +131,13 @@ func printJobs(out io.Writer, path string, jobs []SyncJob) error {
 		}{path, entries})
 	}
 	if len(entries) == 0 {
-		_, err := fmt.Fprintf(out, "no jobs in %s\n", path)
+		_, err := fmt.Fprintf(out, "no jobs in %s\n", displayName(path))
 		return err
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tMODE\tLEFT\tRIGHT")
 	for _, e := range entries {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", displayName(e.Name), e.Mode, displayName(e.Left), displayName(e.Right))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", displayName(e.Name), displayName(e.Mode), displayName(e.Left), displayName(e.Right))
 	}
 	return tw.Flush()
 }

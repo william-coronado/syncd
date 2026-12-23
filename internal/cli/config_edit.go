@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"syncd/internal/app"
 	"syncd/internal/reconcile"
+	"syncd/internal/runtime"
 )
 
 // configPath is the batch config file: cfgFile if given, else ~/.syncd.yaml.
@@ -72,14 +76,26 @@ func removeConfigJob(path, name string) error {
 // everything else in the file survive (blank lines and indentation may
 // not). edit changes the sequence node and returns the jobs it should now
 // hold; the new text is parsed back and must say exactly that, or the file
-// is left alone.
+// is left alone. Edits by other syncd processes wait their turn.
 func editConfigJobs(path string, edit func(seq *yaml.Node, jobs []SyncJob) ([]SyncJob, error)) error {
+	// 'syncd sync' also reads JSON, TOML and so on, by the file's extension.
+	if ext := strings.ToLower(filepath.Ext(path)); ext != ".yaml" && ext != ".yml" {
+		return fmt.Errorf("config file %s is not YAML; edit it by hand", path)
+	}
+	unlock, err := lockConfigEdits()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// A config kept in a dotfiles repository is often a symlink: replace
 	// the file it points to, not the link.
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read config file: %w", err)
+	} else if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("config file %s is a symbolic link to a file that does not exist", path)
 	}
 	old, err := os.ReadFile(path)
 	mode := os.FileMode(0o600)
@@ -92,9 +108,13 @@ func editConfigJobs(path string, edit func(seq *yaml.Node, jobs []SyncJob) ([]Sy
 		return fmt.Errorf("read config file: %w", err)
 	}
 
-	var doc yaml.Node
-	if err := yaml.Unmarshal(old, &doc); err != nil {
+	var doc, next yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(old))
+	if err := dec.Decode(&doc); err != nil && err != io.EOF {
 		return fmt.Errorf("read config file %s: %w", path, err)
+	}
+	if err := dec.Decode(&next); err != io.EOF {
+		return fmt.Errorf("config file %s holds more than one YAML document; edit it by hand", path)
 	}
 	var buf bytes.Buffer
 	if doc.Kind == 0 && len(old) > 0 { // only comments, which yaml drops
@@ -122,7 +142,35 @@ func editConfigJobs(path string, edit func(seq *yaml.Node, jobs []SyncJob) ([]Sy
 	if got, err := parseConfigJobs(buf.Bytes()); err != nil || !slices.Equal(got, want) {
 		return fmt.Errorf("config file %s could not be edited safely (does it use YAML anchors?); edit it by hand", path)
 	}
+	// An editor does not take our lock.
+	if now, err := os.ReadFile(path); err != nil && !errors.Is(err, os.ErrNotExist) || !bytes.Equal(now, old) {
+		return fmt.Errorf("config file %s changed while it was being edited; try again", path)
+	}
 	return replaceFile(path, buf.Bytes(), mode)
+}
+
+// configEditWait is how long an edit waits for another one to finish.
+const configEditWait = 5 * time.Second
+
+// lockConfigEdits makes this the only syncd process editing a config file,
+// so that two edits at once cannot lose one of them.
+func lockConfigEdits() (unlock func(), err error) {
+	dir := app.DefaultStateDir()
+	if dir == "" {
+		return nil, errors.New("resolve home directory: no state directory to lock config edits in")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("lock config edits: %w", err)
+	}
+	for deadline := time.Now().Add(configEditWait); ; time.Sleep(20 * time.Millisecond) {
+		lock, err := runtime.AcquireLock(filepath.Join(dir, "config-edit.lock"))
+		if err == nil {
+			return func() { _ = lock.Release() }, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("another syncd is editing a config file: %w", err)
+		}
+	}
 }
 
 // jobsNode finds the document's "jobs" sequence, adding an empty one to a
@@ -141,11 +189,21 @@ func jobsNode(doc *yaml.Node) (*yaml.Node, error) {
 	if root.Kind != yaml.MappingNode {
 		return nil, errors.New("it is not a YAML mapping")
 	}
+	at := -1
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		if !strings.EqualFold(root.Content[i].Value, "jobs") {
 			continue
 		}
-		seq := root.Content[i+1]
+		if at >= 0 {
+			return nil, errors.New(`it has more than one "jobs" (they differ only in case); edit it by hand`)
+		}
+		at = i + 1
+	}
+	if at >= 0 {
+		seq := root.Content[at]
+		if seq.Anchor != "" {
+			return nil, errors.New(`"jobs" has a YAML anchor, so an edit would change more than the jobs; edit it by hand`)
+		}
 		if seq.Kind == yaml.ScalarNode && seq.Tag == "!!null" {
 			seq.Kind, seq.Tag, seq.Value = yaml.SequenceNode, "", ""
 		}
@@ -249,6 +307,12 @@ func newConfigJob(name, left, right, mode string) (SyncJob, error) {
 	absRight, err := filepath.Abs(right)
 	if err != nil {
 		return SyncJob{}, fmt.Errorf("resolve --right: %w", err)
+	}
+	// 'syncd sync' refuses such a pair; say so now rather than then.
+	if overlap, err := app.RootsOverlap(absLeft, absRight); err != nil {
+		return SyncJob{}, err
+	} else if overlap {
+		return SyncJob{}, fmt.Errorf("--left and --right must not be the same directory or nested inside one another: %s, %s", absLeft, absRight)
 	}
 	return SyncJob{Name: name, Left: absLeft, Right: absRight, Mode: mode}, nil
 }

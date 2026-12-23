@@ -224,7 +224,7 @@ func prepareRoots(opts SyncOptions, hasPriorState bool) error {
 // DELETE_LOCAL for it - deleting the only remaining copy, within the default
 // delete limit for a small tree. So with a baseline, right must exist too.
 func validateRoots(opts SyncOptions, hasPriorState bool) error {
-	overlap, err := rootsOverlap(opts.Left, opts.Right)
+	overlap, err := RootsOverlap(opts.Left, opts.Right)
 	if err != nil {
 		return fmt.Errorf("resolve sync roots: %w", err)
 	}

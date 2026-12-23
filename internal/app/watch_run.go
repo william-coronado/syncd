@@ -69,7 +69,7 @@ type WatchLoopFunc func(ctx context.Context, p RobustParams, matcher *fs.IgnoreM
 // RunWatch bootstraps and runs the always-on watch daemon: it resolves both
 // roots' symlinks once up front and uses the resolved paths for everything
 // downstream (see resolveWatchRoot - review finding), rejects overlapping
-// roots (same rootsOverlap check SyncOnce uses - a destination nested inside
+// roots (same RootsOverlap check SyncOnce uses - a destination nested inside
 // its own source, or vice versa, double-keys files across the two scans and
 // corrupts reconciliation, notably on the first deep scan; review finding),
 // resolves runtime paths, builds the logger, acquires the daemon lock (held
@@ -96,7 +96,7 @@ func RunWatch(ctx context.Context, cfg WatchConfig, runLoop WatchLoopFunc) error
 	cfg.LocalRoot = resolvedLocal
 	cfg.RemoteRoot = resolvedRemote
 
-	overlap, err := rootsOverlap(cfg.LocalRoot, cfg.RemoteRoot)
+	overlap, err := RootsOverlap(cfg.LocalRoot, cfg.RemoteRoot)
 	if err != nil {
 		return fmt.Errorf("resolve watch roots: %w", err)
 	}

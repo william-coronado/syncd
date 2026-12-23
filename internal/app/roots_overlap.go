@@ -13,7 +13,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// rootsOverlap reports whether a and b denote the same directory, or one is
+// RootsOverlap reports whether a and b denote the same directory, or one is
 // nested inside the other. sync (validateRoots), watch (RunWatch) and init
 // (RunInit) all refuse such a pair before creating anything: scanning a
 // destination that lives inside its own source scans the same files twice
@@ -37,7 +37,7 @@ import (
 // rootContains.
 //
 // It only reads the filesystem: it runs for --dry-run too.
-func rootsOverlap(a, b string) (bool, error) {
+func RootsOverlap(a, b string) (bool, error) {
 	locA, err := locateRoot(a)
 	if err != nil {
 		return false, err

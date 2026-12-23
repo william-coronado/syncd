@@ -83,17 +83,17 @@ func TestRootsOverlap_CaseInsensitiveVolume(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := rootsOverlap(filepath.Join(base, tc.a), filepath.Join(base, tc.b))
+			got, err := RootsOverlap(filepath.Join(base, tc.a), filepath.Join(base, tc.b))
 			if err != nil {
-				t.Fatalf("rootsOverlap: %v", err)
+				t.Fatalf("RootsOverlap: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("rootsOverlap(%s, %s) = %v, want %v", tc.a, tc.b, got, tc.want)
+				t.Fatalf("RootsOverlap(%s, %s) = %v, want %v", tc.a, tc.b, got, tc.want)
 			}
 		})
 	}
 	if _, err := os.Lstat(filepath.Join(base, "TestCase", "backup")); !os.IsNotExist(err) {
-		t.Fatalf("rootsOverlap must not create anything: lstat err = %v", err)
+		t.Fatalf("RootsOverlap must not create anything: lstat err = %v", err)
 	}
 }
 
@@ -118,12 +118,12 @@ func TestRootsOverlap_CaseSensitiveVolumeAllowsDistinctDirs(t *testing.T) {
 		{"empty/Missing", "empty/missing/a"},
 	}
 	for _, tc := range cases {
-		got, err := rootsOverlap(filepath.Join(base, tc.a), filepath.Join(base, tc.b))
+		got, err := RootsOverlap(filepath.Join(base, tc.a), filepath.Join(base, tc.b))
 		if err != nil {
-			t.Fatalf("rootsOverlap(%s, %s): %v", tc.a, tc.b, err)
+			t.Fatalf("RootsOverlap(%s, %s): %v", tc.a, tc.b, err)
 		}
 		if got {
-			t.Errorf("rootsOverlap(%s, %s) = true on a case-sensitive volume, want false", tc.a, tc.b)
+			t.Errorf("RootsOverlap(%s, %s) = true on a case-sensitive volume, want false", tc.a, tc.b)
 		}
 	}
 }
@@ -234,9 +234,9 @@ func TestCaseInsensitiveDir_HardLinksAreNotEvidence(t *testing.T) {
 	if caseInsensitiveDir(dir) {
 		t.Fatal("caseInsensitiveDir took differently cased hard links as proof the volume ignores case")
 	}
-	got, err := rootsOverlap(filepath.Join(dir, "Missing"), filepath.Join(dir, "missing", "a"))
+	got, err := RootsOverlap(filepath.Join(dir, "Missing"), filepath.Join(dir, "missing", "a"))
 	if err != nil {
-		t.Fatalf("rootsOverlap: %v", err)
+		t.Fatalf("RootsOverlap: %v", err)
 	}
 	if got {
 		t.Fatal("distinct absent roots under a case-sensitive directory were reported as overlapping")

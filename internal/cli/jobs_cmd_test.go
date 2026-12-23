@@ -2,10 +2,12 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -54,6 +56,7 @@ func TestJobsCmd_AddListRemove(t *testing.T) {
 }
 
 func TestEditConfigJobs_KeepsTheRestOfTheFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	real := filepath.Join(dir, "dotfiles.yaml")
 	link := filepath.Join(dir, "config.yaml")
@@ -105,6 +108,7 @@ other: kept
 }
 
 func TestEditConfigJobs_EmptyShapes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	for _, text := range []string{"", "# only a comment\n", "jobs:\n", "jobs: []\n", "other: 1\n"} {
 		path := filepath.Join(t.TempDir(), "c.yaml")
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
@@ -125,6 +129,7 @@ func TestEditConfigJobs_EmptyShapes(t *testing.T) {
 }
 
 func TestEditConfigJobs_RefusesAndLeavesTheFileAlone(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	const twice = "jobs:\n- {name: a, left: /1, right: /2}\n- {name: a, left: /3, right: /4}\n"
 	cases := map[string]struct {
 		text string
@@ -133,11 +138,14 @@ func TestEditConfigJobs_RefusesAndLeavesTheFileAlone(t *testing.T) {
 		"duplicate add": {twice, func(p string) error {
 			return addConfigJob(p, SyncJob{Name: "a", Left: "/l", Right: "/r", Mode: "update"})
 		}},
-		"ambiguous remove": {twice, func(p string) error { return removeConfigJob(p, "a") }},
-		"unknown remove":   {twice, func(p string) error { return removeConfigJob(p, "b") }},
-		"malformed":        {"jobs: [\n", func(p string) error { return removeConfigJob(p, "a") }},
-		"not a list":       {"jobs: hello\n", func(p string) error { return removeConfigJob(p, "a") }},
-		"anchor removed":   {"jobs:\n- &a {name: a, left: /1, right: /2}\n- *a\n- {name: b, left: /1, right: /2}\n", func(p string) error { return removeConfigJob(p, "a") }},
+		"ambiguous remove":        {twice, func(p string) error { return removeConfigJob(p, "a") }},
+		"unknown remove":          {twice, func(p string) error { return removeConfigJob(p, "b") }},
+		"malformed":               {"jobs: [\n", func(p string) error { return removeConfigJob(p, "a") }},
+		"not a list":              {"jobs: hello\n", func(p string) error { return removeConfigJob(p, "a") }},
+		"several documents":       {twice + "---\nother: 1\n", func(p string) error { return removeConfigJob(p, "b") }},
+		"jobs twice":              {"Jobs:\n- {name: a, left: /1, right: /2}\njobs:\n- {name: b, left: /1, right: /2}\n", func(p string) error { return removeConfigJob(p, "a") }},
+		"jobs shared by an alias": {"jobs: &j\n- {name: a, left: /1, right: /2}\n- {name: b, left: /1, right: /2}\nother: *j\n", func(p string) error { return removeConfigJob(p, "a") }},
+		"anchor removed":          {"jobs:\n- &a {name: a, left: /1, right: /2}\n- *a\n- {name: b, left: /1, right: /2}\n", func(p string) error { return removeConfigJob(p, "a") }},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -155,9 +163,57 @@ func TestEditConfigJobs_RefusesAndLeavesTheFileAlone(t *testing.T) {
 	}
 }
 
+// Two edits at once must both survive.
+func TestEditConfigJobs_Concurrent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			if err := addConfigJob(path, SyncJob{Name: fmt.Sprint("j", i), Left: "/l", Right: "/r", Mode: "update"}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := parseConfigJobs(b); err != nil || len(jobs) != 12 {
+		t.Errorf("%d jobs left of 12 (%v)", len(jobs), err)
+	}
+}
+
+func TestEditConfigJobs_RefusesOtherFiles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	job := SyncJob{Name: "n", Left: "/l", Right: "/r", Mode: "update"}
+
+	asJSON := filepath.Join(dir, "c.json")
+	const text = `{"jobs": []}`
+	os.WriteFile(asJSON, []byte(text), 0o600)
+	if err := addConfigJob(asJSON, job); err == nil {
+		t.Error("edited a JSON config")
+	}
+	if b, _ := os.ReadFile(asJSON); string(b) != text {
+		t.Errorf("the JSON config became:\n%s", b)
+	}
+
+	dangling := filepath.Join(dir, "c.yaml")
+	os.Symlink(filepath.Join(dir, "missing.yaml"), dangling)
+	if err := addConfigJob(dangling, job); err == nil {
+		t.Error("edited a dangling symlink")
+	}
+	if info, err := os.Lstat(dangling); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Error("the dangling symlink was replaced")
+	}
+}
+
 func TestNewConfigJob_Validates(t *testing.T) {
 	for _, c := range [][4]string{
 		{"", "/a", "/b", "mirror"}, {"cli-0123456789ab", "/a", "/b", "mirror"},
+		{"x", "/a", "/a", "mirror"}, {"x", "/a", "/a/b", "mirror"},
 		{"x", "", "/b", "mirror"}, {"x", "/a", "/b", ""}, {"x", "/a", "/b", "sideways"},
 	} {
 		if _, err := newConfigJob(c[0], c[1], c[2], c[3]); err == nil {

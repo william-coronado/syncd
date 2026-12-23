@@ -295,7 +295,9 @@ syncd jobs remove --name photos
 ```
 
 Edits `~/.syncd.yaml` (or `--config`), creating it if needed. Comments are kept;
-blank lines and indentation may be normalized. `--mode` is required because
+blank lines and indentation may be normalized. A file it could not edit without
+changing something else (not YAML, several documents, anchors on the job list)
+is refused and left alone. `--mode` is required because
 `mirror` deletes. Removing a job touches no synced file.
 
 ### `syncd watch` — always-on daemon
