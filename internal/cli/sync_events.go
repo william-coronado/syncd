@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"syncd/internal/app"
 )
 
@@ -50,7 +52,15 @@ type eventWriter struct {
 	w       io.Writer
 	onError func()
 	err     error
+	// stopping is closed when the run is cancelled: a write that a stalled
+	// reader blocks is then given up after eventWriteGrace, since it would
+	// keep the run, and the job's lock, for as long as the reader likes.
+	stopping <-chan struct{}
 }
+
+// eventWriteGrace is how long a cancelled run still waits for its reader; a
+// variable for tests.
+var eventWriteGrace = 2 * time.Second
 
 func (e *eventWriter) emit(ev syncEvent) error {
 	e.mu.Lock()
@@ -59,17 +69,82 @@ func (e *eventWriter) emit(ev syncEvent) error {
 		return e.err
 	}
 	ev.Version = syncEventVersion
-	if err := json.NewEncoder(e.w).Encode(ev); err != nil {
+	line, err := json.Marshal(ev)
+	if err == nil {
+		err = e.write(append(line, '\n'))
+	}
+	if err != nil {
 		e.err = fmt.Errorf("write event: %w", err)
 		e.onError()
 	}
 	return e.err
 }
 
+func (e *eventWriter) write(line []byte) error {
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.w.Write(line)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-e.stopping:
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(eventWriteGrace):
+		return errors.New("the program reading the events stopped reading")
+	}
+}
+
+// readerPollInterval is how often watchReader looks.
+const readerPollInterval = 500 * time.Millisecond
+
+// watchReader calls gone once the program reading w has closed its end, until
+// ctx is done. Writing shows that too, but a run has nothing to write while it
+// scans, waits for its answer or copies a large file. It sees pipes and
+// sockets; for any other w it finds nothing.
+func watchReader(ctx context.Context, w io.Writer, gone func()) {
+	f, ok := w.(*os.File)
+	if !ok {
+		return
+	}
+	conn, err := f.SyscallConn()
+	if err != nil {
+		return
+	}
+	ticker := time.NewTicker(readerPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		closed := false
+		if conn.Control(func(fd uintptr) {
+			// macOS reports the hang-up only to a poll that asks for
+			// something; Linux calls it an error.
+			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+			n, err := unix.Poll(fds, 0)
+			closed = err == nil && n > 0 && fds[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
+		}) != nil {
+			return
+		}
+		if closed {
+			gone()
+			return
+		}
+	}
+}
+
 // runSyncEvents runs job, reporting to (and confirmed by) the program that
-// started it. If that program goes away - its end of stdout or stdin
-// closes - a plan still waiting is declined, and a running sync is
-// cancelled as by an interrupt, so copies in flight clean up.
+// started it. If that program goes away, a plan still waiting is declined,
+// and a running sync is cancelled as by an interrupt, so copies in flight
+// clean up. (It is gone when its end of stdout closes; closing stdin only
+// declines, as a program may close it once it has answered.)
 func runSyncEvents(ctx context.Context, job SyncJob, ropts syncRunOptions) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -86,13 +161,12 @@ func runSyncEvents(ctx context.Context, job SyncJob, ropts syncRunOptions) error
 	if ropts.Stdin == nil {
 		ropts.Stdin = os.Stdin
 	}
-	events := &eventWriter{w: ropts.Stdout, onError: cancel}
+	events := &eventWriter{w: ropts.Stdout, onError: cancel, stopping: ctx.Done()}
+	go watchReader(ctx, ropts.Stdout, cancel)
 	report := &app.JobReport{}
 	in := bufio.NewReader(ropts.Stdin)
 	ropts.confirm = func(string) bool {
-		plan := *report
-		plan.Status = app.StatusPlanned
-		if events.emit(syncEvent{Event: "plan", Job: &plan}) != nil {
+		if events.emit(syncEvent{Event: "plan", Job: report.Planned()}) != nil {
 			return false
 		}
 		return readAnswer(ctx, in)

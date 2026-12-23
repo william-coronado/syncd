@@ -192,7 +192,7 @@ line, each with a `version` and an `event`:
   `--hash` engine.
 - `result` — `job` is the finished job. Always the last line.
 
-If the reading program goes away, a waiting plan is declined, and a running
+If the reading program closes its end of stdout or dies, a waiting plan is declined, and a running
 sync is cancelled as if interrupted. An interrupt (SIGINT) does the same. The
 exit status is the same as with `--json`; as there, a confirmed run is not
 subject to `--max-delete`, so the program must show the deletions.
