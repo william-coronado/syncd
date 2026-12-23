@@ -23,7 +23,7 @@ func TestFindPairs_ServicesAndRecordedDaemonsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	byHand := runtime.Health{LocalRoot: t.TempDir(), RemoteRoot: t.TempDir()}
+	byHand := runtime.Health{LocalRoot: t.TempDir(), RemoteRoot: t.TempDir(), DBPath: "/own.db", LogPath: "/own.log"}
 	record("own-lock.status.json", byHand)
 	if err := os.WriteFile(filepath.Join(state, "broken.status.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
@@ -48,8 +48,69 @@ func TestFindPairs_ServicesAndRecordedDaemonsOnce(t *testing.T) {
 	if targets[2].LocalRoot != byHand.LocalRoot || targets[2].LockPath != filepath.Join(state, "own-lock.lock") || owners[2] != nil {
 		t.Errorf("daemon started by hand = %+v %+v", targets[2], owners[2])
 	}
+	if targets[2].DBPath != "/own.db" || targets[2].LogPath != "/own.log" {
+		t.Errorf("recorded paths not used: %+v", targets[2])
+	}
 	if len(problems) != 3 {
 		t.Errorf("problems = %q, want the bad and odd services and the broken file", problems)
+	}
+}
+
+// Finding the pairs resolves their roots, which an unreachable share blocks.
+func TestFindPairs_UnreachableRootDoesNotBlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	origWait, origPath := pairLocateTimeout, healthPathOf
+	hang := make(chan struct{})
+	pairLocateTimeout = 50 * time.Millisecond
+	healthPathOf = func(o app.StatusOptions) (string, error) {
+		if o.RemoteRoot == "/Volumes/dead" {
+			<-hang
+		}
+		return app.HealthPath(o)
+	}
+	defer func() { close(hang); pairLocateTimeout, healthPathOf = origWait, origPath }()
+
+	// The dead pair's daemon also recorded a status: still one pair.
+	state := app.DefaultStateDir()
+	dead := app.StatusOptions{LocalRoot: "/l", RemoteRoot: "/Volumes/dead"}
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.WriteHealth(unresolvedHealthPath(dead), runtime.Health{LocalRoot: "/l", RemoteRoot: "/Volumes/dead"}); err != nil {
+		t.Fatal(err)
+	}
+	services := []service.Installed{
+		{Name: "a", Command: []string{"syncd", "watch", "--local", "/l", "--remote", "/Volumes/dead"}},
+		{Name: "b", Command: []string{"syncd", "watch", "--local", "/l", "--remote", "/r"}},
+	}
+	done := make(chan []*pairService, 1)
+	go func() {
+		_, owners, _ := findPairs(services, state)
+		done <- owners
+	}()
+	select {
+	case owners := <-done:
+		if len(owners) != 2 || owners[0] == nil || owners[1] == nil {
+			t.Errorf("owners = %+v, want both services and nothing else", owners)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked on an unreachable root")
+	}
+}
+
+func TestFindPairs_PrefersTheServiceThatRuns(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	command := []string{"syncd", "watch", "--local", "/l", "--remote", "/r"}
+	targets, owners, problems := findPairs([]service.Installed{
+		{Name: "old", Command: command},
+		{Name: "used", Command: append(command, "--db-path=/db"), Loaded: true},
+		{Name: "unsure", Command: command, LoadedErr: errors.New("no answer")},
+	}, app.DefaultStateDir())
+	if len(targets) != 1 || owners[0].Name != "used" || targets[0].DBPath != "/db" {
+		t.Errorf("targets = %+v, owners = %+v", targets, owners)
+	}
+	if len(problems) != 1 {
+		t.Errorf("problems = %q, want the unanswered query", problems)
 	}
 }
 
@@ -119,6 +180,10 @@ func TestApproveDeletesCmd_Fingerprint(t *testing.T) {
 	args := []string{"approve-deletes", "--local", local, "--remote", remote, "--json", "--fingerprint"}
 	if _, err := executeRoot(t, append(args, "older")...); !errors.Is(err, app.ErrRefusalChanged) {
 		t.Errorf("stale fingerprint: %v", err)
+	}
+	// An empty one, as from a script's unset variable, must not mean "any".
+	if _, err := executeRoot(t, append(args, "")...); err == nil {
+		t.Error("an empty --fingerprint was accepted")
 	}
 	if _, err := os.Stat(paths.ApprovePath); !os.IsNotExist(err) {
 		t.Fatal("approved a refusal nobody saw")

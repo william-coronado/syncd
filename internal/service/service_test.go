@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -17,13 +18,16 @@ func (c call) String() string { return c.name + " " + strings.Join(c.args, " ") 
 
 // recorder is a Runner that records every command and answers from reply.
 type recorder struct {
+	mu    sync.Mutex // List asks about every service at once
 	calls []call
 	reply func(c call) (string, error)
 }
 
 func (r *recorder) run(name string, args ...string) (string, error) {
 	c := call{name, args}
+	r.mu.Lock()
 	r.calls = append(r.calls, c)
+	r.mu.Unlock()
 	if r.reply != nil {
 		return r.reply(c)
 	}

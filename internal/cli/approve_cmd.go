@@ -36,6 +36,9 @@ deletions the daemon refused and approves exactly those: if the trees change
 so that the daemon plans something else, the approval is not used. It is
 single-use and expires after an hour.`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if cmd.Flags().Changed("fingerprint") && approveFingerprint == "" {
+			return errors.New("--fingerprint is empty; leave it out to approve whatever was refused last")
+		}
 		localAbs, err := filepath.Abs(approveLocal)
 		if err != nil {
 			return fmt.Errorf("resolve --local: %w", err)

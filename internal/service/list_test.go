@@ -135,3 +135,80 @@ func TestStopReportsAServiceThatKeepsRunning(t *testing.T) {
 		t.Error("want an error")
 	}
 }
+
+// A query that did not run says nothing about the service: Stop must not
+// report success from it, nor retry it for minutes.
+func TestStopAndListReportAnUnansweredQuery(t *testing.T) {
+	for goos, query := range map[string]string{"darwin": "print", "linux": "is-active"} {
+		t.Run(goos, func(t *testing.T) {
+			r := &recorder{}
+			r.reply = func(c call) (string, error) {
+				if slices.Contains(c.args, query) {
+					return "", errNoAnswer
+				}
+				return "", nil
+			}
+			m := Manager{GOOS: goos, Home: t.TempDir(), Run: r.run}
+			path, _ := m.DefinitionPath("")
+			os.MkdirAll(filepath.Dir(path), 0o755)
+			os.WriteFile(path, nil, 0o644)
+			if err := m.Stop(""); !errors.Is(err, errNoAnswer) {
+				t.Errorf("stop: %v", err)
+			}
+			if len(r.calls) != 2 {
+				t.Errorf("ran %q, want one stop and one query", r.lines())
+			}
+			if _, err := m.Uninstall(""); !errors.Is(err, errNoAnswer) {
+				t.Errorf("uninstall: %v", err)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Error("uninstall removed the definition of a service that may still run")
+			}
+			if got, err := m.List(); err != nil || len(got) != 1 || got[0].Loaded || !errors.Is(got[0].LoadedErr, errNoAnswer) {
+				t.Errorf("list = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestListDoesNotWaitForASlowServiceManager(t *testing.T) {
+	orig := listQueryTimeout
+	listQueryTimeout = 30 * time.Millisecond
+	defer func() { listQueryTimeout = orig }()
+	hang := make(chan struct{})
+	defer close(hang)
+	r := &recorder{reply: func(c call) (string, error) {
+		if strings.Contains(c.String(), "slow") {
+			<-hang
+		}
+		return "", nil
+	}}
+	m := Manager{GOOS: "darwin", Home: t.TempDir(), Run: r.run}
+	for _, name := range []string{"fast", "slow"} {
+		path, _ := m.DefinitionPath(name)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		os.WriteFile(path, nil, 0o644)
+	}
+	got, err := m.List()
+	if err != nil || len(got) != 2 || !got[0].Loaded || got[0].LoadedErr != nil || got[1].LoadedErr == nil {
+		t.Errorf("list = %+v, %v", got, err)
+	}
+}
+
+// systemctl start waits for a unit that is still stopping; skipping it would
+// leave the service stopped.
+func TestStartALinuxServiceThatIsStillStopping(t *testing.T) {
+	r := &recorder{reply: func(c call) (string, error) {
+		if slices.Contains(c.args, "is-active") {
+			return "deactivating", errors.New("exit status 3")
+		}
+		return "", nil
+	}}
+	m := Manager{GOOS: "linux", Home: t.TempDir(), Run: r.run}
+	path, _ := m.DefinitionPath("")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, nil, 0o644)
+	if err := m.Start(""); err != nil || !strings.Contains(strings.Join(r.lines(), "\n"), " start ") {
+		t.Errorf("start ran %q (%v)", r.lines(), err)
+	}
+}
