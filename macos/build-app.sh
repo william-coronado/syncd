@@ -22,14 +22,18 @@ binary="$(swift build -c release --show-bin-path)/SyncdBar"
 
 app=Syncd.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/SyncdBar"
+# Holds the 1024 px image only. With images of 16 or 32 px in it too, macOS 27
+# shrinks those onto a grey tile; left to scale the large one, it does not.
+cp AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>SyncdBar</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIdentifier</key><string>com.syncd.bar</string>
     <key>CFBundleName</key><string>Syncd</string>
     <key>CFBundlePackageType</key><string>APPL</string>
