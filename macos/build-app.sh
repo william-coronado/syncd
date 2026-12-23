@@ -59,9 +59,12 @@ if $install; then
     if [[ -e "$target" ]]; then mv "$target" "$target.old"; fi
     mv "$target.new" "$target"
     rm -rf "$target.old"
-    # One copy only: a second one here is easy to open by mistake, and goes stale.
-    rm -rf "$app"
     echo "installed $target (quit and reopen Syncd if it is running)"
+    # One copy only: a second one here is easy to open by mistake, and goes
+    # stale. Unless ~/Applications is this folder: then it is the installed one.
+    if [[ ! "$app" -ef "$target" ]] && ! rm -rf "$app"; then
+        echo "warning: could not remove $PWD/$app; delete it by hand" >&2
+    fi
 else
     echo "built $PWD/$app"
 fi
