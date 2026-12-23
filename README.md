@@ -466,6 +466,32 @@ runs while you are logged in unless lingering is enabled
 isn't. The first time the macOS service touches a network volume, macOS may
 ask whether to allow it.
 
+### Syncd.app — the macOS menu bar app
+
+A menu bar app over the commands above, for macOS 15 and later. It contains no
+sync logic: it runs the `syncd` installed on the Mac and reads its JSON, so
+every safety rule described below still applies.
+
+```bash
+macos/build-app.sh --install   # needs only the Command Line Tools
+open ~/Applications/Syncd.app
+```
+
+- **Watched pairs** (from `syncd status --all`): state, last sync, **Sync now**,
+  compare both sides, open the log, stop or start the service. You get a
+  notification when a pair starts to need attention.
+- **Jobs** from `~/.syncd.yaml`: **Sync…** shows the plan with deletions first.
+  Nothing changes until you confirm, and what runs is the plan you saw. A plan
+  that deletes more than 50% of a side, or more than 100 files, asks twice.
+- **Refused deletions**: review and approve exactly the refusal shown.
+- **Restore**: search the trash and copy a version back, here or elsewhere.
+- **Settings**: add and remove jobs, open at login, and the path of `syncd` if
+  it is not in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`.
+
+The app is signed ad hoc, so build it on the Mac that will use it; macOS may
+ask again for access to network volumes after a rebuild. `deploy/deploy.sh`
+installs only the `syncd` binary, which must be at least as new as the app.
+
 ### Choosing a mode
 
 Run `syncd watch` as your primary, continuous sync (via systemd/launchd —
@@ -885,6 +911,7 @@ installed. It never runs `service install`; do that once on each machine.
 
 ```bash
 go build ./cmd/syncd
+macos/build-app.sh      # the menu bar app, on macOS
 ```
 
 ## Continuous integration
@@ -892,5 +919,5 @@ go build ./cmd/syncd
 Every pull request and push to `main` runs
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml): `gofmt`, `go build`,
 `go vet`, `go test` and `go test -race` on native Linux and macOS runners,
-cross-builds for darwin and linux (amd64 and arm64), and `govulncheck`. The Go
-version comes from `go.mod`. A failing check fails the pull request.
+cross-builds for darwin and linux (amd64 and arm64), the menu bar app's build
+and tests on macOS, and `govulncheck`. The Go version comes from `go.mod`. A failing check fails the pull request.

@@ -88,6 +88,29 @@ jobs:
           CGO_ENABLED: "0"
         run: go vet ./...
 
+  macos-app:
+    name: menu bar app
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Nothing later needs the token; don't leave it in .git/config
+          # for the code under test to read.
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # The app talks to syncd through its JSON, so test it against the
+      # syncd built from the same commit.
+      - name: go build
+        run: go build -o "$RUNNER_TEMP/syncd" ./cmd/syncd
+      - name: swift test
+        working-directory: macos
+        run: SYNCD_BIN="$RUNNER_TEMP/syncd" swift test
+      - name: build Syncd.app
+        run: macos/build-app.sh
+
   govulncheck:
     name: govulncheck
     runs-on: ubuntu-latest
