@@ -286,6 +286,18 @@ in content; `5` no difference found but some paths could not be read; `1`
 verify could not run (a missing or unmounted root, overlapping roots, a
 tree that could not be read at all).
 
+### `syncd jobs` — manage the config file's jobs
+
+```bash
+syncd jobs list            # add --json for one JSON document
+syncd jobs add --name photos --left ~/Pictures --right /Volumes/nas/Pictures --mode update
+syncd jobs remove --name photos
+```
+
+Edits `~/.syncd.yaml` (or `--config`), creating it if needed. Comments are kept;
+blank lines and indentation may be normalized. `--mode` is required because
+`mirror` deletes. Removing a job touches no synced file.
+
 ### `syncd watch` — always-on daemon
 
 Runs `syncd` as a long-lived daemon combining three triggers, so that local
