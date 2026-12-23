@@ -39,7 +39,7 @@ One cross-platform Go binary that merges two directory-sync tools:
   the two in step) and the recorded health files.
 - **`syncd sync-now`** (`app.SyncNow`) — ask a running watch daemon for a full
   cycle: a request file beside the lock (`runtime.WriteSyncRequest`), taken by
-  the watch loop (`watchRequests`), its outcome in `Health.LastRequest`. A file,
+  the watch loop (`watchRequests`), its outcome in `Health.Requests`. A file,
   not a signal: an older daemon ignores a file but dies of an unhandled signal.
 - **`syncd approve-deletes`** — let a watch daemon run one cycle it refused
   for exceeding `--max-delete`. `--fingerprint` approves only the refusal

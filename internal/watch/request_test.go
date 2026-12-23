@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 type requestFixture struct {
 	local, remote string
 	cfg           LoopConfig
+	logPath       string
 }
 
 func startRequestLoop(t *testing.T, files int, prepare func(f *requestFixture, p *app.RobustParams)) *requestFixture {
@@ -41,7 +43,8 @@ func startRequestLoop(t *testing.T, files int, prepare func(f *requestFixture, p
 	if err != nil {
 		t.Fatal(err)
 	}
-	logger, _ := runtime.NewLogger(true, filepath.Join(state, "l.log"))
+	f.logPath = filepath.Join(state, "l.log")
+	logger, _ := runtime.NewLogger(true, f.logPath)
 	m, _ := fs.LoadIgnoreMatcher(f.local)
 	p := app.RobustParams{LocalRoot: f.local, RemoteRoot: f.remote, Workers: 2, Repo: db.NewManifestRepo(dbh), DB: dbh, Logger: logger}
 	if prepare != nil {
@@ -62,16 +65,27 @@ func startRequestLoop(t *testing.T, files int, prepare func(f *requestFixture, p
 	return f
 }
 
+func (f *requestFixture) log(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(f.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 // request asks for a sync and returns its cycle.
 func (f *requestFixture) request(t *testing.T) runtime.CycleInfo {
 	t.Helper()
-	id, _, err := runtime.WriteSyncRequest(f.cfg.RequestPath)
+	id, err := runtime.WriteSyncRequest(f.cfg.RequestPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		if h, err := runtime.ReadHealth(f.cfg.HealthPath); err == nil && h.LastRequest != nil && h.LastRequest.ID == id {
-			return h.LastRequest.Cycle
+		if h, err := runtime.ReadHealth(f.cfg.HealthPath); err == nil {
+			if c := h.Request(id); c != nil {
+				return *c
+			}
 		}
 	}
 	t.Fatal("the request was not served")
@@ -93,6 +107,22 @@ func TestRun_SyncRequestRunsOneFullCycle(t *testing.T) {
 	h, err := runtime.ReadHealth(f.cfg.HealthPath)
 	if err != nil || !h.AcceptsRequests {
 		t.Errorf("health = %+v, %v", h, err)
+	}
+
+	// One cycle per request: the loop looks for one every 10 ms here, so a
+	// request served again would show by now.
+	time.Sleep(100 * time.Millisecond)
+	if n := strings.Count(f.log(t), "sync requested"); n != 1 {
+		t.Errorf("one request ran %d cycles", n)
+	}
+
+	// An earlier outcome is still there after later requests, so nobody
+	// waiting for it misses it.
+	for range 3 {
+		f.request(t)
+	}
+	if h, err := runtime.ReadHealth(f.cfg.HealthPath); err != nil || len(h.Requests) != 4 || h.Requests[0].Cycle.Started != c.Started {
+		t.Errorf("recorded requests = %+v, %v", h.Requests, err)
 	}
 }
 
@@ -135,5 +165,26 @@ func TestRun_SyncRequestObeysTheDeleteLimit(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(f.local); len(left) != 40 {
 		t.Errorf("%d local files left, want all 40", len(left))
+	}
+}
+
+// Restarting the daemon keeps the outcomes someone may be waiting for, and
+// the list does not grow without end.
+func TestHealthRecorder_Requests(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.status.json")
+	base := runtime.Health{LocalRoot: "/l", RemoteRoot: "/r"}
+	r := newHealthRecorder(path, base, nil)
+	for i := range runtime.MaxHealthRequests + 2 {
+		r.serve(fmt.Sprint(i))
+		r.begin("full")
+		r.end(runtime.CycleOK, nil, cycleOutcome{})
+	}
+	newHealthRecorder(path, base, nil)
+	h, err := runtime.ReadHealth(path)
+	if err != nil || len(h.Requests) != runtime.MaxHealthRequests || h.Request("1") != nil || h.Request("2") == nil {
+		t.Errorf("requests = %+v, %v", h.Requests, err)
+	}
+	if h.Requests[0].ID != "2" {
+		t.Errorf("oldest = %q, want 2", h.Requests[0].ID)
 	}
 }

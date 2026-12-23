@@ -426,8 +426,8 @@ daemon holds its lock.) A cycle already running finishes first. The canary check
 and `--max-delete` apply as in any other cycle.
 
 Without `--wait` it returns once the request is left; with it, it reports how
-that cycle went (`--json` for one JSON document, `--timeout` to give up, which
-withdraws a request not yet taken). Exit status: 0 requested or succeeded, 6 the
+that cycle went (`--json` for one JSON document, `--timeout` to stop waiting; the
+daemon still runs the cycle). Exit status: 0 requested or succeeded, 6 the
 cycle did not succeed, 1 no running daemon, or it stopped waiting. A daemon
 started before this command existed must be restarted first.
 
