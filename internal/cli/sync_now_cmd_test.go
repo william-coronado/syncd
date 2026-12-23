@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +75,7 @@ func fakeDaemon(t *testing.T, mod func(*runtime.Health)) (local, remote string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := runtime.Health{PID: os.Getpid(), LocalRoot: local, RemoteRoot: remote, Started: time.Now(), Heartbeat: time.Now(), AcceptsRequests: true}
+	h := runtime.Health{PID: os.Getpid(), LocalRoot: local, RemoteRoot: remote, Started: time.Now(), Heartbeat: time.Now(), RequestProtocol: runtime.SyncRequestProtocol}
 	if mod != nil {
 		mod(&h)
 	}
@@ -143,6 +145,25 @@ func TestSyncNow_AsksARestartedDaemonAgain(t *testing.T) {
 	}
 }
 
+// The first version of sync-now used another kind of request file, and said
+// only that it took requests.
+func TestSyncNow_RefusesTheFirstVersionsDaemon(t *testing.T) {
+	local, remote, paths := fakeDaemon(t, func(h *runtime.Health) { h.RequestProtocol = 0 })
+	text, err := os.ReadFile(paths.HealthPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = bytes.Replace(text, []byte("{"), []byte(`{"accepts_requests": true,`), 1)
+	if err := os.WriteFile(paths.HealthPath, text, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := app.SyncNow(ctx, app.SyncNowOptions{LocalRoot: local, RemoteRoot: remote, Wait: true}); err == nil || !strings.Contains(err.Error(), "restart it") {
+		t.Errorf("err = %v, want it to ask for a restart", err)
+	}
+}
+
 func TestSyncNow_ChecksWhoseDaemonItIs(t *testing.T) {
 	_, _, paths := fakeDaemon(t, nil)
 	_, err := app.SyncNow(context.Background(), app.SyncNowOptions{LocalRoot: t.TempDir(), RemoteRoot: t.TempDir(), LockPath: paths.LockPath})
@@ -154,7 +175,8 @@ func TestSyncNow_ChecksWhoseDaemonItIs(t *testing.T) {
 func TestSyncNow_RefusesADaemonThatCannotServeIt(t *testing.T) {
 	stopped := time.Now()
 	for name, mod := range map[string]func(*runtime.Health){
-		"older": func(h *runtime.Health) { h.AcceptsRequests = false },
+		"older": func(h *runtime.Health) { h.RequestProtocol = 0 },
+		"newer": func(h *runtime.Health) { h.RequestProtocol++ },
 		"ended": func(h *runtime.Health) { h.Stopped = &stopped },
 	} {
 		t.Run(name, func(t *testing.T) {

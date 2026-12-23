@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -182,6 +183,36 @@ func TestEditConfigJobs_Concurrent(t *testing.T) {
 	}
 	if jobs, err := parseConfigJobs(b); err != nil || len(jobs) != 12 {
 		t.Errorf("%d jobs left of 12 (%v)", len(jobs), err)
+	}
+}
+
+// The check for an editor's save comes last, when all that is left is the
+// rename.
+func TestReplaceFile_ChecksRightBeforeTheRename(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c.yaml")
+	if err := os.WriteFile(path, []byte("editor"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed := errors.New("changed")
+	err := replaceFile(path, []byte("ours"), 0o600, func() error {
+		temps, _ := filepath.Glob(path + ".*.tmp")
+		if len(temps) != 1 {
+			t.Fatalf("temporary files = %q", temps)
+		}
+		if text, _ := os.ReadFile(temps[0]); string(text) != "ours" {
+			t.Errorf("checked before the new file was written (%q)", text)
+		}
+		return changed
+	})
+	if !errors.Is(err, changed) {
+		t.Errorf("err = %v", err)
+	}
+	if text, _ := os.ReadFile(path); string(text) != "editor" {
+		t.Errorf("file = %q, want it left alone", text)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("left behind: %v", left)
 	}
 }
 

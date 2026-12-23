@@ -23,6 +23,8 @@ public final class RestoreModel: ObservableObject {
     @Published public private(set) var isWorking = false
 
     private let client: @MainActor () throws -> SyncdClient
+    /// Counts loads, so that only the latest one shows its result.
+    private var loads = 0
 
     public init(client: @escaping @MainActor () throws -> SyncdClient) {
         self.client = client
@@ -46,17 +48,29 @@ public final class RestoreModel: ObservableObject {
         self.root = root
     }
 
+    /// What to say when the listing is empty. Where the trash of a folder
+    /// chosen by hand is kept is a guess: only a watch service, now gone, may
+    /// have known better.
+    public var emptyNote: String {
+        guard let root, root.stateDir == nil, chosen.contains(root) else {
+            return "No deleted files are kept for this folder."
+        }
+        return "No deleted files are kept for this folder in syncd’s default location. If it was watched with a --state-dir, use “syncd restore --state-dir” in Terminal."
+    }
+
     public func load() async {
+        loads += 1
+        let load = loads
         listing = nil
         selection = nil
         message = nil
         guard let root else { return }
         do {
             let found = try await client().trash(root: root.path, stateDir: root.stateDir)
-            if root == self.root { listing = found } // not another root's, chosen meanwhile
+            if load == loads, root == self.root { listing = found } // else another was chosen meanwhile
         } catch {
             // Choosing another folder cancels this load; that is no error.
-            if root == self.root, !Task.isCancelled { message = error.localizedDescription }
+            if load == loads, root == self.root, !Task.isCancelled { message = error.localizedDescription }
         }
     }
 

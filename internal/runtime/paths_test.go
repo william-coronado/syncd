@@ -224,11 +224,11 @@ func TestPairLocksCoverCaseAndLegacyNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	primary, err := defaultLockName(left, right)
+	primary, err := defaultLockName(left, right, RootPairKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	variant, err := defaultLockName(filepath.Join(home, "left"), right)
+	variant, err := defaultLockName(filepath.Join(home, "left"), right, RootPairKey)
 	if err != nil || primary != variant {
 		t.Fatalf("case variants use different locks: %s %s %v", primary, variant, err)
 	}
@@ -261,4 +261,39 @@ func TestPairLocksCoverCaseAndLegacyNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
+}
+
+// LocatePathsUnresolved must not look at the roots: on an unreachable share
+// that blocks for minutes. One that looked would follow the links here.
+func TestLocatePathsUnresolved(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := Config{LocalRoot: filepath.Join(base, "l"), RemoteRoot: filepath.Join(base, "r")}
+	linked := Config{LocalRoot: real.LocalRoot, RemoteRoot: filepath.Join(base, "link")}
+	if err := os.Mkdir(real.RemoteRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real.RemoteRoot, linked.RemoteRoot); err != nil {
+		t.Fatal(err)
+	}
+	health := func(locate func(Config) (RuntimePaths, error), cfg Config) string {
+		p, err := locate(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.HealthPath
+	}
+	want := health(LocatePaths, real)
+	if got := health(LocatePaths, linked); got != want {
+		t.Errorf("LocatePaths did not resolve the link: %s, want %s", got, want)
+	}
+	if got := health(LocatePathsUnresolved, real); got != want {
+		t.Errorf("resolved roots: %s, want the same as LocatePaths: %s", got, want)
+	}
+	if health(LocatePathsUnresolved, linked) == want {
+		t.Error("LocatePathsUnresolved followed a link, so it looks at the roots")
+	}
 }

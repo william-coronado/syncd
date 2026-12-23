@@ -61,8 +61,8 @@ func SyncNow(ctx context.Context, opts SyncNowOptions) (SyncNowResult, error) {
 	if filepath.Clean(health.LocalRoot) != res.Local || filepath.Clean(health.RemoteRoot) != res.Remote {
 		return res, fmt.Errorf("the daemon using that --lock-path watches another pair: %s and %s", health.LocalRoot, health.RemoteRoot)
 	}
-	if !health.AcceptsRequests {
-		return res, errors.New("the running watch daemon is older than this syncd and cannot be asked to sync; restart it")
+	if err := servesRequests(health); err != nil {
+		return res, err
 	}
 
 	if res.RequestID, err = runtime.WriteSyncRequest(paths.RequestPath); err != nil {
@@ -92,12 +92,23 @@ func SyncNow(ctx context.Context, opts SyncNowOptions) (SyncNowResult, error) {
 			// ended, so ask the new one (joining the request if it still
 			// waits).
 			daemon, asked = health.Started, time.Now()
+			if err := servesRequests(health); err != nil {
+				return res, err
+			}
 			if res.RequestID, err = runtime.WriteSyncRequest(paths.RequestPath); err != nil {
 				return res, err
 			}
 		}
 		if health.CycleRunning == nil && health.Heartbeat.Before(asked) && time.Since(asked) > syncNowReactTime {
-			return res, fmt.Errorf("the watch daemon (pid %d) has not reacted to the request: it may be stuck, or unable to write %s", health.PID, paths.HealthPath)
+			if runtime.SyncRequestWaiting(paths.RequestPath) {
+				return res, fmt.Errorf("the watch daemon (pid %d) has not reacted to the request; it may be stuck", health.PID)
+			}
+			// It took the request, so it may well be syncing, but cannot say
+			// so. It tries again when the cycle ends: worth waiting for, if
+			// the caller set a limit.
+			if _, limited := ctx.Deadline(); !limited {
+				return res, fmt.Errorf("the watch daemon (pid %d) took the request, but does not report on it: it may be unable to write %s", health.PID, paths.HealthPath)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -105,6 +116,18 @@ func SyncNow(ctx context.Context, opts SyncNowOptions) (SyncNowResult, error) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// servesRequests returns an error if h's daemon cannot be asked to sync in
+// the way this syncd asks.
+func servesRequests(h runtime.Health) error {
+	switch {
+	case h.RequestProtocol < runtime.SyncRequestProtocol:
+		return errors.New("the running watch daemon is older than this syncd and cannot be asked to sync; restart it")
+	case h.RequestProtocol > runtime.SyncRequestProtocol:
+		return errors.New("the running watch daemon is newer than this syncd; update syncd to ask it to sync")
+	}
+	return nil
 }
 
 // runningDaemon reads the health file at path and returns it only if the

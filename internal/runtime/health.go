@@ -35,8 +35,10 @@ type Health struct {
 	// LastFullSuccess is when a whole-tree cycle last finished with no
 	// error and no failed operation: both trees were last known in sync.
 	LastFullSuccess *time.Time `json:"last_full_success,omitempty"`
-	// AcceptsRequests: this daemon serves `syncd sync-now`.
-	AcceptsRequests bool `json:"accepts_requests"`
+	// RequestProtocol is the SyncRequestProtocol this daemon serves `syncd
+	// sync-now` with; 0 if it does not. (The first version of sync-now had
+	// "accepts_requests" here, and could not read today's requests.)
+	RequestProtocol int `json:"request_protocol,omitempty"`
 	// Requests are the last requested cycles that ended, oldest first (at
 	// most MaxHealthRequests): more than one, so that whoever asked for an
 	// earlier one still finds it.

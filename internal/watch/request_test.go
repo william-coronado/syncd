@@ -105,7 +105,7 @@ func TestRun_SyncRequestRunsOneFullCycle(t *testing.T) {
 		t.Error("the request was served but not removed")
 	}
 	h, err := runtime.ReadHealth(f.cfg.HealthPath)
-	if err != nil || !h.AcceptsRequests {
+	if err != nil || h.RequestProtocol != runtime.SyncRequestProtocol {
 		t.Errorf("health = %+v, %v", h, err)
 	}
 

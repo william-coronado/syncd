@@ -3,6 +3,7 @@ package runtime
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,10 +23,23 @@ func RootPairKey(left, right string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Fold aliases conservatively, including for missing roots and network
-	// mounts whose case behavior is not known. Only the lock is folded.
+	return foldedPairKey(a, b), nil
+}
+
+// unresolvedPairKey is RootPairKey without looking at the roots, which an
+// unreachable share can block for minutes. It is the same key for roots that
+// are already resolved, as those a daemon records are.
+func unresolvedPairKey(left, right string) (string, error) {
+	a, errA := filepath.Abs(left)
+	b, errB := filepath.Abs(right)
+	return foldedPairKey(a, b), errors.Join(errA, errB)
+}
+
+// foldedPairKey folds aliases conservatively, including for missing roots and
+// network mounts whose case behavior is not known. Only the lock is folded.
+func foldedPairKey(a, b string) string {
 	fold := cases.Fold()
-	return pairKey(fold.String(norm.NFC.String(a)), fold.String(norm.NFC.String(b))), nil
+	return pairKey(fold.String(norm.NFC.String(a)), fold.String(norm.NFC.String(b)))
 }
 
 func pairKey(a, b string) string {

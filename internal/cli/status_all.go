@@ -42,6 +42,20 @@ type pairService struct {
 	// Loaded: the service manager is running it. (Its daemon may still be
 	// waiting for the share.)
 	Loaded bool `json:"loaded"`
+	// State is "loaded", "stopped", or "unknown" if the service manager did
+	// not say (Problems has why).
+	State string `json:"state"`
+}
+
+func newPairService(s service.Installed) *pairService {
+	p := &pairService{Name: s.Name, Loaded: s.Loaded, State: "stopped"}
+	switch {
+	case s.LoadedErr != nil:
+		p.State = "unknown"
+	case s.Loaded:
+		p.State = "loaded"
+	}
+	return p
 }
 
 // pairStatusTimeout bounds one pair's status: a share whose server went
@@ -80,7 +94,7 @@ func findPairs(services []service.Installed, stateDir string) (targets []app.Sta
 			var opts app.StatusOptions
 			if opts, err = watchServiceTarget(s.Command); err == nil {
 				served = append(served, opts)
-				servedBy = append(servedBy, &pairService{Name: s.Name, Loaded: s.Loaded})
+				servedBy = append(servedBy, newPairService(s))
 			}
 		}
 		if err != nil {
@@ -151,14 +165,15 @@ func locatePairs(targets []app.StatusOptions) []string {
 	return paths
 }
 
-// unresolvedHealthPath is app.HealthPath without touching the roots.
+// unresolvedHealthPath is app.HealthPath without touching the roots, so it
+// does not block on an unreachable share.
 func unresolvedHealthPath(opts app.StatusOptions) string {
-	paths, err := runtime.LocatePaths(runtime.Config{
+	paths, err := runtime.LocatePathsUnresolved(runtime.Config{
 		LocalRoot: opts.LocalRoot, RemoteRoot: opts.RemoteRoot,
 		StateDir: opts.StateDir, LockPath: opts.LockPath,
 	})
 	if err != nil {
-		return ""
+		return opts.LocalRoot + "\x00" + opts.RemoteRoot // still tells the pairs apart
 	}
 	return paths.HealthPath
 }
@@ -251,11 +266,7 @@ func runStatusAll(ctx context.Context, out io.Writer) error {
 			}
 			printStatus(out, p.StatusReport, time.Now())
 			if s := p.Service; s != nil {
-				state := "stopped"
-				if s.Loaded {
-					state = "loaded"
-				}
-				fmt.Fprintf(out, "service:      %s, %s\n", service.Label(s.Name), state)
+				fmt.Fprintf(out, "service:      %s, %s\n", service.Label(s.Name), s.State)
 			}
 		}
 		for _, problem := range doc.Problems {

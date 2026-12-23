@@ -111,6 +111,12 @@ public struct DeleteRefusal: Codable, Hashable, Sendable {
 public struct PairService: Codable, Hashable, Sendable {
     public var name: String
     public var loaded: Bool
+    /// "loaded", "stopped", or "unknown" if the service manager did not say.
+    public var state: String?
+
+    /// Whether starting it makes sense; if it may be either, both do.
+    public var canStart: Bool { !loaded }
+    public var canStop: Bool { loaded || state == "unknown" }
 }
 
 /// One watched pair, from `syncd status --all`.

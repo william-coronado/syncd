@@ -30,7 +30,9 @@ struct RestoreView: View {
                 TableColumn("Size") { Text($0.size.formatted(.byteCount(style: .file))) }.width(ideal: 70, max: 100)
             }
             .overlay {
-                if state.listing?.versions.isEmpty == true { Text("No deleted files are kept for this folder.").foregroundStyle(.secondary) }
+                if state.listing?.versions.isEmpty == true {
+                    Text(state.emptyNote).foregroundStyle(.secondary).multilineTextAlignment(.center).textSelection(.enabled).padding()
+                }
             }
             if let note = state.listing?.networkNote, !note.isEmpty {
                 Text(note).font(.caption).foregroundStyle(.secondary)

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ type recorder struct {
 	reply func(c call) (string, error)
 }
 
-func (r *recorder) run(name string, args ...string) (string, error) {
+func (r *recorder) run(_ context.Context, name string, args ...string) (string, error) {
 	c := call{name, args}
 	r.mu.Lock()
 	r.calls = append(r.calls, c)
@@ -292,7 +293,7 @@ func TestUninstallFailsWhenServiceKeepsRunning(t *testing.T) {
 func TestStatus(t *testing.T) {
 	home := t.TempDir()
 
-	darwin := Manager{GOOS: "darwin", Home: home, UID: 501, Run: func(string, ...string) (string, error) {
+	darwin := Manager{GOOS: "darwin", Home: home, UID: 501, Run: func(context.Context, string, ...string) (string, error) {
 		return "gui/501/com.syncd.watch = {\n\tactive count = 1\n\tstate = running\n\n\tprogram = /x/syncd\n\tpid = 4242\n\tsockets = {\n\t\tstate = nested\n\t}\n}", nil
 	}}
 	got, err := darwin.Status("")
@@ -303,21 +304,29 @@ func TestStatus(t *testing.T) {
 		t.Errorf("darwin status:\n%s", got)
 	}
 
-	notLoaded := Manager{GOOS: "darwin", Home: home, UID: 501, Run: func(string, ...string) (string, error) {
+	notLoaded := Manager{GOOS: "darwin", Home: home, UID: 501, Run: func(context.Context, string, ...string) (string, error) {
 		return "Could not find service", errors.New("exit status 113")
 	}}
 	if got, err := notLoaded.Status(""); err != nil || !strings.Contains(got, "state: not loaded") {
 		t.Errorf("darwin not loaded: %q, %v", got, err)
 	}
 
-	linux := Manager{GOOS: "linux", Home: home, Run: func(string, ...string) (string, error) {
+	// Any other failure says nothing about the service.
+	broken := Manager{GOOS: "darwin", Home: home, UID: 501, Run: func(context.Context, string, ...string) (string, error) {
+		return "Input/output error", errors.New("exit status 5")
+	}}
+	if got, err := broken.Status(""); err == nil || strings.Contains(got, "not loaded") {
+		t.Errorf("darwin query failed: %q, %v", got, err)
+	}
+
+	linux := Manager{GOOS: "linux", Home: home, Run: func(context.Context, string, ...string) (string, error) {
 		return "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\nSubState=running\nMainPID=777\nExecMainStatus=0", nil
 	}}
 	if got, err := linux.Status(""); err != nil || !strings.Contains(got, "state: active (running), enabled\n") || !strings.Contains(got, "pid: 777\n") {
 		t.Errorf("linux status: %q, %v", got, err)
 	}
 
-	missing := Manager{GOOS: "linux", Home: home, Run: func(string, ...string) (string, error) {
+	missing := Manager{GOOS: "linux", Home: home, Run: func(context.Context, string, ...string) (string, error) {
 		return "LoadState=not-found\nActiveState=inactive\nMainPID=0", nil
 	}}
 	if got, err := missing.Status(""); err != nil || !strings.Contains(got, "state: not loaded") {
@@ -343,7 +352,7 @@ func TestRejectsBadNameAndPlatform(t *testing.T) {
 
 func TestExecRunnerRefusesUnlistedCommand(t *testing.T) {
 	for _, name := range []string{"sh", "/bin/sh", "launchctl; rm -rf /", "./launchctl", ""} {
-		if _, err := ExecRunner(name, "-c", "true"); err == nil {
+		if _, err := ExecRunner(context.Background(), name, "-c", "true"); err == nil {
 			t.Errorf("ExecRunner(%q) ran; want refusal", name)
 		}
 	}

@@ -120,9 +120,10 @@ private struct PairRow: View {
         }
         if let service = pair.service {
             Divider()
-            if service.loaded {
+            if service.canStop {
                 Button("Stop watching until next login") { Task { await model.setService(of: pair, running: false) } }
-            } else {
+            }
+            if service.canStart {
                 Button("Start watching") { Task { await model.setService(of: pair, running: true) } }
             }
         }
