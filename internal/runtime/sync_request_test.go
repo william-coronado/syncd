@@ -46,6 +46,10 @@ func TestSyncRequest_NoneIsLost(t *testing.T) {
 			}
 			select {
 			case <-stop:
+				// One made since the last look is still there to take.
+				if id := TakeSyncRequest(path); id != "" {
+					served[id] = true
+				}
 				return
 			default:
 			}
