@@ -114,7 +114,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 			return VerifyReport{}, err
 		}
 	}
-	overlap, err := rootsOverlap(opts.Left, opts.Right)
+	overlap, err := RootsOverlap(opts.Left, opts.Right)
 	if err != nil {
 		return VerifyReport{}, fmt.Errorf("resolve roots: %w", err)
 	}

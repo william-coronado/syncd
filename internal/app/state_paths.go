@@ -49,7 +49,7 @@ func SQLiteFiles(db string) []string {
 // before reads as gone from both sides, which the engines plan as a no-op,
 // never a delete.
 //
-// Containment is decided by directory identity (as rootsOverlap does), so
+// Containment is decided by directory identity (as RootsOverlap does), so
 // a different spelling of the same directory - case on a case-insensitive
 // volume, a symlinked ancestor - is still found, and a path that does not
 // exist yet (a database not created so far) is located by its deepest

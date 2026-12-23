@@ -29,6 +29,8 @@ func newHealthRecorder(path string, base runtime.Health, logger *runtime.Logger)
 	// A restart does not forget when the pair was last known in sync.
 	if prev, err := runtime.ReadHealth(path); err == nil && prev.LocalRoot == base.LocalRoot && prev.RemoteRoot == base.RemoteRoot {
 		r.h.LastFullSuccess = prev.LastFullSuccess
+		// Nor the cycles someone may still be waiting to hear of.
+		r.h.Requests = prev.Requests
 	}
 	r.h.PID = os.Getpid()
 	r.h.Started = r.now()
@@ -79,7 +81,10 @@ func (r *healthRecorder) end(result string, err error, out cycleOutcome) {
 	r.h.CycleRunning = nil
 	r.h.LastCycle = &c
 	if r.request != "" {
-		r.h.LastRequest = &runtime.RequestInfo{ID: r.request, Cycle: c}
+		r.h.Requests = append(r.h.Requests, runtime.RequestInfo{ID: r.request, Cycle: c})
+		if extra := len(r.h.Requests) - runtime.MaxHealthRequests; extra > 0 {
+			r.h.Requests = r.h.Requests[extra:]
+		}
 		r.request = ""
 	}
 	r.h.ConflictsResolved += out.conflicts

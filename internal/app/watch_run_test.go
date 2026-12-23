@@ -11,12 +11,12 @@ import (
 )
 
 // TestRunWatch_RejectsNestedRoots is a regression test for a review finding:
-// unlike SyncOnce (which calls rootsOverlap via validateRoots), RunWatch
+// unlike SyncOnce (which calls RootsOverlap via validateRoots), RunWatch
 // handed --local/--remote straight to runtime.ResolvePaths and the runLoop
 // callback with no equivalent check. `syncd watch --local /data --remote
 // /data/backup` would start the daemon and, on the first deep scan, walk the
 // same files under two different relative-path keys - the exact corruption
-// rootsOverlap exists to prevent for `sync`. RunWatch must reject overlapping
+// RootsOverlap exists to prevent for `sync`. RunWatch must reject overlapping
 // roots before doing anything else (acquiring the lock, opening the db,
 // invoking runLoop).
 func TestRunWatch_RejectsNestedRoots(t *testing.T) {

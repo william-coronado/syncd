@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -49,50 +48,119 @@ type pairService struct {
 // away can block a stat for minutes, which must not hide the other pairs.
 var pairStatusTimeout = 5 * time.Second
 
+// pairLocateTimeout bounds finding out which pairs the services watch, which
+// resolves their roots and so can block on an unreachable share too.
+var pairLocateTimeout = 2 * time.Second
+
+// healthPathOf is app.HealthPath; a variable for tests.
+var healthPathOf = app.HealthPath
+
 // findPairs lists the pairs known on this machine: those of the installed
 // watch services, then those a daemon has recorded a status for in the
 // default state directory (one started by hand).
 func findPairs(services []service.Installed, stateDir string) (targets []app.StatusOptions, owners []*pairService, problems []string) {
-	seen := map[string]bool{}
-	add := func(opts app.StatusOptions, svc *pairService) error {
-		path, err := app.HealthPath(opts)
-		if err != nil || seen[path] {
-			return err
+	at := map[string]int{} // by health file, which identifies a pair
+	add := func(path string, opts app.StatusOptions, svc *pairService) {
+		i, known := at[path]
+		switch {
+		case !known:
+			at[path] = len(targets)
+			targets, owners = append(targets, opts), append(owners, svc)
+		case svc != nil && svc.Loaded && !owners[i].Loaded:
+			// Two services for one pair: the one that runs is its daemon.
+			targets[i], owners[i] = opts, svc
 		}
-		seen[path] = true
-		targets, owners = append(targets, opts), append(owners, svc)
-		return nil
 	}
+
+	var served []app.StatusOptions
+	var servedBy []*pairService
 	for _, s := range services {
 		err := s.Err
 		if err == nil {
 			var opts app.StatusOptions
 			if opts, err = watchServiceTarget(s.Command); err == nil {
-				err = add(opts, &pairService{Name: s.Name, Loaded: s.Loaded})
+				served = append(served, opts)
+				servedBy = append(servedBy, &pairService{Name: s.Name, Loaded: s.Loaded})
 			}
 		}
 		if err != nil {
 			problems = append(problems, err.Error())
 		}
+		if s.LoadedErr != nil {
+			problems = append(problems, s.LoadedErr.Error())
+		}
 	}
-	files, _ := filepath.Glob(filepath.Join(stateDir, "*.status.json"))
-	sort.Strings(files)
-	for _, file := range files {
+	for i, path := range locatePairs(served) {
+		add(path, served[i], servedBy[i])
+	}
+
+	entries, err := os.ReadDir(stateDir) // sorted by name
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		problems = append(problems, err.Error())
+	}
+	for _, e := range entries {
+		stem, ok := strings.CutSuffix(e.Name(), ".status.json")
+		if !ok {
+			continue
+		}
+		file := filepath.Join(stateDir, e.Name())
 		h, err := runtime.ReadHealth(file)
 		if err != nil {
 			problems = append(problems, err.Error())
 			continue
 		}
-		opts := app.StatusOptions{LocalRoot: h.LocalRoot, RemoteRoot: h.RemoteRoot}
-		if path, err := app.HealthPath(opts); err != nil || path != file {
+		// The daemon recorded its resolved roots and the files it uses:
+		// nothing to look up on either root.
+		opts := app.StatusOptions{LocalRoot: h.LocalRoot, RemoteRoot: h.RemoteRoot, DBPath: h.DBPath, LogPath: h.LogPath}
+		if unresolvedHealthPath(opts) != file {
 			// Named after a --lock-path of its own.
-			opts.LockPath = strings.TrimSuffix(file, ".status.json") + ".lock"
+			opts.LockPath = filepath.Join(stateDir, stem+".lock")
 		}
-		if err := add(opts, nil); err != nil {
-			problems = append(problems, err.Error())
-		}
+		add(file, opts, nil)
 	}
 	return targets, owners, problems
+}
+
+// locatePairs returns each target's health file, resolving the roots of all
+// of them at once. One whose roots do not answer within pairLocateTimeout is
+// located by its roots as given: at worst, a pair behind a symlink that is
+// also unreachable is listed twice.
+func locatePairs(targets []app.StatusOptions) []string {
+	locate := healthPathOf // read here: an abandoned lookup outlives the call
+	results := make([]chan string, len(targets))
+	for i, opts := range targets {
+		results[i] = make(chan string, 1)
+		go func() {
+			path, err := locate(opts)
+			if err != nil {
+				path = unresolvedHealthPath(opts)
+			}
+			results[i] <- path
+		}()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pairLocateTimeout)
+	defer cancel()
+	paths := make([]string, len(targets))
+	for i, opts := range targets {
+		select {
+		case paths[i] = <-results[i]:
+		case <-ctx.Done():
+			paths[i] = unresolvedHealthPath(opts)
+		}
+	}
+	return paths
+}
+
+// unresolvedHealthPath is app.HealthPath without touching the roots.
+func unresolvedHealthPath(opts app.StatusOptions) string {
+	paths, err := runtime.LocatePaths(runtime.Config{
+		LocalRoot: opts.LocalRoot, RemoteRoot: opts.RemoteRoot,
+		StateDir: opts.StateDir, LockPath: opts.LockPath,
+	})
+	if err != nil {
+		return ""
+	}
+	return paths.HealthPath
 }
 
 // watchServiceTarget reads the pair and state locations out of a service's

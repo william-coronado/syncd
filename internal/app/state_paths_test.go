@@ -561,7 +561,7 @@ func TestRunWatch_ExcludesStatusFilesBesideLockInsideRoot(t *testing.T) {
 		}
 		writeTestFile(t, cfg.HealthPath, "{}")
 		writeTestFile(t, runtime.HealthTempPath(cfg.HealthPath), "{}")
-		if _, _, err := runtime.WriteSyncRequest(cfg.RequestPath); err != nil {
+		if _, err := runtime.WriteSyncRequest(cfg.RequestPath); err != nil {
 			t.Error(err)
 		}
 		_, _, err := RunRobustOnce(ctx, p)

@@ -49,10 +49,16 @@ echo "built $PWD/$app"
 if $install; then
     target="$HOME/Applications/Syncd.app"
     mkdir -p "$HOME/Applications"
-    # Copy beside the old one, then swap, so a failed copy leaves it alone.
-    rm -rf "$target.new"
+    # Copy beside the old one, then swap. Stopped anywhere, the old app is put
+    # back, or is still there as Syncd.app.old for the next run to put back.
+    restore_old() { if [[ -d "$target.old" && ! -e "$target" ]]; then mv "$target.old" "$target"; fi; }
+    trap restore_old EXIT
+    trap 'exit 1' INT TERM HUP
+    restore_old
+    rm -rf "$target.new" "$target.old"
     cp -R "$app" "$target.new"
-    rm -rf "$target"
+    if [[ -e "$target" ]]; then mv "$target" "$target.old"; fi
     mv "$target.new" "$target"
+    rm -rf "$target.old"
     echo "installed $target (quit and reopen Syncd if it is running)"
 fi

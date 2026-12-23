@@ -37,8 +37,10 @@ type Health struct {
 	LastFullSuccess *time.Time `json:"last_full_success,omitempty"`
 	// AcceptsRequests: this daemon serves `syncd sync-now`.
 	AcceptsRequests bool `json:"accepts_requests"`
-	// LastRequest is the last requested cycle that ended.
-	LastRequest *RequestInfo `json:"last_request,omitempty"`
+	// Requests are the last requested cycles that ended, oldest first (at
+	// most MaxHealthRequests): more than one, so that whoever asked for an
+	// earlier one still finds it.
+	Requests []RequestInfo `json:"requests,omitempty"`
 	// RemoteAvailable is whether the remote canary was readable at the
 	// last cycle; RemoteError says why not.
 	RemoteAvailable bool   `json:"remote_available"`
@@ -49,6 +51,19 @@ type Health struct {
 	// ConflictsResolved counts conflicts (changed on both sides) this
 	// daemon has resolved by keeping both versions.
 	ConflictsResolved int `json:"conflicts_resolved"`
+}
+
+// MaxHealthRequests is how many requested cycles Health keeps.
+const MaxHealthRequests = 16
+
+// Request returns the requested cycle id, or nil if none is recorded.
+func (h Health) Request(id string) *CycleInfo {
+	for _, r := range h.Requests {
+		if r.ID == id {
+			return &r.Cycle
+		}
+	}
+	return nil
 }
 
 // RequestInfo is a cycle run because `syncd sync-now` asked for it.

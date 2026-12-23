@@ -13,8 +13,8 @@ struct ApproveView: View {
                 Text("syncd stopped before deleting files in “\(pair.name)”").font(.headline)
                 Text("It planned to delete \(refusal.deleteLocal) files on this Mac and \(refusal.deleteRemote) on the share, of \(refusal.tracked) it tracks. If you did not delete them yourself, one side may be missing files it should have: check both before approving.")
                     .fixedSize(horizontal: false, vertical: true)
-                sample("On this Mac", refusal.sampleLocal, of: refusal.deleteLocal, note: "These go to syncd’s trash.")
-                sample("On the share", refusal.sampleRemote, of: refusal.deleteRemote, note: "These are not kept by syncd; the server may have its own recycle bin.")
+                sample("On this Mac", refusal.sampleLocal, of: refusal.deleteLocal, note: "syncd keeps these in its trash, unless this folder is itself on a network share.")
+                sample("On the share", refusal.sampleRemote, of: refusal.deleteRemote, note: "syncd keeps no copy of files deleted from a network share; the server may have its own recycle bin.")
                 Spacer(minLength: 0)
                 HStack {
                     Text("Refused \(refusal.time, format: .relative(presentation: .named))").font(.caption).foregroundStyle(.secondary)

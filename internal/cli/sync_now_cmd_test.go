@@ -83,15 +83,71 @@ func fakeDaemon(t *testing.T, mod func(*runtime.Health)) (local, remote string, 
 	return local, remote, paths
 }
 
-func TestSyncNow_TimeoutWithdrawsTheRequest(t *testing.T) {
+// Giving up must not take the request away from others waiting for it.
+func TestSyncNow_TimeoutLeavesTheRequest(t *testing.T) {
 	local, remote, paths := fakeDaemon(t, nil)
+	other, err := runtime.WriteSyncRequest(paths.RequestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := app.SyncNow(ctx, app.SyncNowOptions{LocalRoot: local, RemoteRoot: remote, Wait: true}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v", err)
 	}
-	if runtime.SyncRequestWaiting(paths.RequestPath) {
-		t.Error("the abandoned request is still waiting")
+	if got := runtime.TakeSyncRequest(paths.RequestPath); got != other {
+		t.Errorf("waiting request = %q, want %q", got, other)
+	}
+}
+
+// A daemon that took the request and then died never reports it: its
+// successor has to be asked again.
+func TestSyncNow_AsksARestartedDaemonAgain(t *testing.T) {
+	local, remote, paths := fakeDaemon(t, nil)
+	type outcome struct {
+		res app.SyncNowResult
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		res, err := app.SyncNow(ctx, app.SyncNowOptions{LocalRoot: local, RemoteRoot: remote, Wait: true})
+		done <- outcome{res, err}
+	}()
+	take := func() string {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if id := runtime.TakeSyncRequest(paths.RequestPath); id != "" {
+				return id
+			}
+		}
+		t.Fatal("no request was made")
+		return ""
+	}
+	first := take()
+	h, err := runtime.ReadHealth(paths.HealthPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Started = h.Started.Add(time.Second) // the next daemon
+	if err := runtime.WriteHealth(paths.HealthPath, h); err != nil {
+		t.Fatal(err)
+	}
+	second := take()
+	h.Requests = []runtime.RequestInfo{{ID: second, Cycle: runtime.CycleInfo{Kind: "full", Result: runtime.CycleOK}}}
+	if err := runtime.WriteHealth(paths.HealthPath, h); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got.err != nil || got.res.Cycle == nil || got.res.RequestID != second || first == second {
+		t.Errorf("result = %+v, %v", got.res, got.err)
+	}
+}
+
+func TestSyncNow_ChecksWhoseDaemonItIs(t *testing.T) {
+	_, _, paths := fakeDaemon(t, nil)
+	_, err := app.SyncNow(context.Background(), app.SyncNowOptions{LocalRoot: t.TempDir(), RemoteRoot: t.TempDir(), LockPath: paths.LockPath})
+	if err == nil || runtime.SyncRequestWaiting(paths.RequestPath) {
+		t.Errorf("asked another pair's daemon (err %v)", err)
 	}
 }
 

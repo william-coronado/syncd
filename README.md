@@ -192,7 +192,7 @@ line, each with a `version` and an `event`:
   `--hash` engine.
 - `result` — `job` is the finished job. Always the last line.
 
-If the reading program goes away, a waiting plan is declined, and a running
+If the reading program closes its end of stdout or dies, a waiting plan is declined, and a running
 sync is cancelled as if interrupted. An interrupt (SIGINT) does the same. The
 exit status is the same as with `--json`; as there, a confirmed run is not
 subject to `--max-delete`, so the program must show the deletions.
@@ -295,7 +295,9 @@ syncd jobs remove --name photos
 ```
 
 Edits `~/.syncd.yaml` (or `--config`), creating it if needed. Comments are kept;
-blank lines and indentation may be normalized. `--mode` is required because
+blank lines and indentation may be normalized. A file it could not edit without
+changing something else (not YAML, several documents, anchors on the job list)
+is refused and left alone. `--mode` is required because
 `mirror` deletes. Removing a job touches no synced file.
 
 ### `syncd watch` — always-on daemon
@@ -426,8 +428,8 @@ daemon holds its lock.) A cycle already running finishes first. The canary check
 and `--max-delete` apply as in any other cycle.
 
 Without `--wait` it returns once the request is left; with it, it reports how
-that cycle went (`--json` for one JSON document, `--timeout` to give up, which
-withdraws a request not yet taken). Exit status: 0 requested or succeeded, 6 the
+that cycle went (`--json` for one JSON document, `--timeout` to stop waiting; the
+daemon still runs the cycle). Exit status: 0 requested or succeeded, 6 the
 cycle did not succeed, 1 no running daemon, or it stopped waiting. A daemon
 started before this command existed must be restarted first.
 
@@ -484,7 +486,8 @@ open ~/Applications/Syncd.app
   Nothing changes until you confirm, and what runs is the plan you saw. A plan
   that deletes more than 50% of a side, or more than 100 files, asks twice.
 - **Refused deletions**: review and approve exactly the refusal shown.
-- **Restore**: search the trash and copy a version back, here or elsewhere.
+- **Restore**: search the trash of a watched, job or other folder and copy a
+  version back, here or elsewhere.
 - **Settings**: add and remove jobs, open at login, and the path of `syncd` if
   it is not in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`.
 

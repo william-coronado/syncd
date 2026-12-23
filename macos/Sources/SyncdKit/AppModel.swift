@@ -9,6 +9,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var jobs: [SyncJob] = []
     /// Services or status files syncd could not read.
     @Published public private(set) var problems: [String] = []
+    /// Why the jobs could not be read; those shown are from before.
+    @Published public private(set) var jobsTrouble: String?
     /// Why nothing can be shown: syncd is missing, too old or not answering.
     @Published public private(set) var trouble: String?
     /// The outcome of the last button pressed, if it needs saying.
@@ -26,6 +28,8 @@ public final class AppModel: ObservableObject {
     private let notify: @MainActor (AttentionTracker.Notice) -> Void
     private var tracker = AttentionTracker()
     private var refreshing = false
+    /// Counts the changes made to the jobs here.
+    private var jobsRevision = 0
     private var polling: Task<Void, Never>?
     private var sessions: [String: SyncSession] = [:]
 
@@ -63,21 +67,43 @@ public final class AppModel: ObservableObject {
         guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
+        let revision = jobsRevision
         do {
             let client = try client()
-            async let status = client.statusOfAll()
-            async let jobs = client.jobs()
-            let (all, list) = try await (status, jobs)
-            // Assigned only on a change, so an open panel does not redraw.
-            if pairs != all.pairs { pairs = all.pairs }
-            if problems != all.problems { problems = all.problems }
-            if self.jobs != list { self.jobs = list }
-            if trouble != nil { trouble = nil }
-            tracker.update(all.pairs).forEach(notify)
+            async let jobs = Self.result { try await client.jobs() }
+            // Each on its own: a config file that cannot be read must not
+            // hide the watched pairs, nor the other way round.
+            switch await Self.result({ try await client.statusOfAll() }) {
+            case .success(let all):
+                // Assigned only on a change, so an open panel does not redraw.
+                if pairs != all.pairs { pairs = all.pairs }
+                if problems != all.problems { problems = all.problems }
+                if trouble != nil { trouble = nil }
+                tracker.update(all.pairs).forEach(notify)
+            case .failure(let error):
+                trouble = error.localizedDescription
+            }
+            let list = await jobs
+            // Unless a job was added or removed meanwhile: this is older.
+            if revision == jobsRevision { show(list) }
         } catch {
             trouble = error.localizedDescription
         }
         hasLoaded = true
+    }
+
+    private nonisolated static func result<T: Sendable>(_ body: @Sendable () async throws -> T) async -> Result<T, Error> {
+        do { return .success(try await body()) } catch { return .failure(error) }
+    }
+
+    private func show(_ list: Result<[SyncJob], Error>) {
+        switch list {
+        case .success(let list):
+            if jobs != list { jobs = list }
+            if jobsTrouble != nil { jobsTrouble = nil }
+        case .failure(let error):
+            jobsTrouble = error.localizedDescription
+        }
     }
 
     // MARK: Watched pairs
@@ -139,7 +165,11 @@ public final class AppModel: ObservableObject {
     }
 
     private func reloadJobs() async {
-        if let list = try? await client().jobs() { jobs = list }
+        jobsRevision += 1
+        let revision = jobsRevision
+        guard let client = try? client() else { return }
+        let list = await Self.result { try await client.jobs() }
+        if revision == jobsRevision { show(list) }
     }
 
     /// The session for a job, kept so that closing its window does not lose

@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -64,10 +65,18 @@ func ExecRunner(name string, args ...string) (string, error) {
 	}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
-		return strings.TrimSpace(string(out)), fmt.Errorf("%s did not finish within %s", name, commandTimeout)
+		return strings.TrimSpace(string(out)), fmt.Errorf("%w: %s did not finish within %s", errNoAnswer, name, commandTimeout)
+	}
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		err = fmt.Errorf("%w: %w", errNoAnswer, err) // it never ran
 	}
 	return strings.TrimSpace(string(out)), err
 }
+
+// errNoAnswer marks a service-manager command that did not run to its end,
+// as opposed to one that answered with a failure.
+var errNoAnswer = errors.New("the service manager did not answer")
 
 // Manager installs, removes and inspects services for one platform.
 type Manager struct {
@@ -202,6 +211,9 @@ func (m Manager) bootstrap(domain, plist string) error {
 		if out, err = m.Run("launchctl", "bootstrap", domain, plist); err == nil {
 			return nil
 		}
+		if errors.Is(err, errNoAnswer) {
+			break // each try could take commandTimeout
+		}
 		time.Sleep(bootstrapRetryDelay)
 	}
 	return fmt.Errorf("launchctl bootstrap %s %s: %w: %s", domain, plist, err, out)
@@ -232,7 +244,11 @@ func (m Manager) Uninstall(name string) (bool, error) {
 	} else {
 		stopOut, _ = m.Run("systemctl", "--user", "disable", "--now", UnitName(name))
 	}
-	if m.stillRunning(name) {
+	running, err := m.stillRunning(name)
+	if err != nil {
+		return installed, fmt.Errorf("could not confirm that the service stopped; its definition was left in place: %w", err)
+	}
+	if running {
 		return installed, fmt.Errorf("the service is still running after being told to stop; its definition was left in place: %s", stopOut)
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -245,15 +261,16 @@ func (m Manager) Uninstall(name string) (bool, error) {
 }
 
 // stillRunning reports whether the service is loaded (macOS) or active
-// (Linux), allowing a moment for a stop that is still in progress.
-func (m Manager) stillRunning(name string) bool {
+// (Linux), allowing a moment for a stop that is still in progress. An error
+// means the service manager did not say.
+func (m Manager) stillRunning(name string) (bool, error) {
 	for attempt := 0; attempt < 10; attempt++ {
-		if !m.loaded(name) {
-			return false
+		if loaded, err := m.loaded(name); err != nil || !loaded {
+			return false, err
 		}
 		time.Sleep(bootstrapRetryDelay)
 	}
-	return true
+	return true, nil
 }
 
 // Status describes the service name in a few lines.

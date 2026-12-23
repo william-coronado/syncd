@@ -198,9 +198,11 @@ public struct VerifyReport: Codable, Hashable, Sendable {
     public var onlyRight: [String]
     public var mismatched: [String]
     public var unreadable: [VerifyIssue]
+    /// Entries syncd never syncs, such as symbolic links.
+    public var skipped: [VerifyIssue]
 
     enum CodingKeys: String, CodingKey {
-        case status, compared, identical, mismatched, unreadable
+        case status, compared, identical, mismatched, unreadable, skipped
         case onlyLeft = "only_left"
         case onlyRight = "only_right"
     }

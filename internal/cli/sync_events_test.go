@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -75,6 +76,9 @@ func TestSyncEvents_PlanThenProgressThenResult(t *testing.T) {
 	plan := evs[0].Job
 	if plan.Status != app.StatusPlanned || plan.Executed || plan.Counts["copy_left_to_right"] != 3 || plan.Counts["delete_right"] != 1 {
 		t.Errorf("plan = %+v", plan)
+	}
+	if !slices.IsSortedFunc(plan.Actions, func(a, b app.ReportAction) int { return strings.Compare(a.Path, b.Path) }) {
+		t.Errorf("plan is not sorted by path: %+v", plan.Actions)
 	}
 	if plan.Files == nil || plan.Files.Left != 3 || plan.Files.Right != 1 {
 		t.Errorf("plan files = %+v, want 3 left and 1 right", plan.Files)
@@ -219,52 +223,170 @@ func syncdProcess(t *testing.T, home string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// When the program reading the events dies after confirming, the sync must
-// stop through its normal cancellation, not be killed by SIGPIPE with
-// staged copies left behind.
-func TestSyncEvents_ReaderGoneCancelsCleanly(t *testing.T) {
-	left, right := t.TempDir(), t.TempDir()
-	for i := 0; i < 3000; i++ {
-		writeFiles(t, left, fmt.Sprintf("f%04d", i))
-	}
-	cmd := syncdProcess(t, t.TempDir(), "sync", "--left", left, "--right", right, "--mode", "mirror", "--events")
+// startEvents starts a mirror of files under --events and reads up to its plan.
+func startEvents(t *testing.T, left, right string, extra ...string) (cmd *exec.Cmd, stdin io.WriteCloser, stdout io.ReadCloser, events *bufio.Reader, stderr *bytes.Buffer) {
+	t.Helper()
+	cmd = syncdProcess(t, t.TempDir(), append([]string{"sync", "--left", left, "--right", right, "--mode", "mirror", "--events"}, extra...)...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
+	if stdout, err = cmd.StdoutPipe(); err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr = &bytes.Buffer{}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	line, err := bufio.NewReaderSize(stdout, 1<<20).ReadString('\n')
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	events = bufio.NewReaderSize(stdout, 1<<20)
+	line, err := events.ReadString('\n')
 	if err != nil || !strings.Contains(line, `"event":"plan"`) {
 		t.Fatalf("first event: %v %.100q", err, line)
 	}
-	stdout.Close()
+	return cmd, stdin, stdout, events, stderr
+}
+
+// waitExit waits for cmd to end by itself with status 1, not from a signal.
+func waitExit(t *testing.T, cmd *exec.Cmd, stderr *bytes.Buffer) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		exit, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("err = %v, want a failed exit\n%s", err, stderr.String())
+		}
+		if ws := exit.Sys().(syscall.WaitStatus); ws.Signaled() || ws.ExitStatus() != 1 {
+			t.Errorf("status = %v, want exit 1 (not a signal)\n%s", exit, stderr.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("still running")
+	}
+}
+
+// When the program reading the events dies during the copy, the sync must
+// stop through its normal cancellation, not be killed by SIGPIPE with
+// staged copies left behind.
+func TestSyncEvents_ReaderGoneMidCopyCancelsCleanly(t *testing.T) {
+	left, right := t.TempDir(), t.TempDir()
+	const files = 6000
+	for i := 0; i < files; i++ {
+		writeFiles(t, left, fmt.Sprintf("f%04d", i))
+	}
+	cmd, stdin, stdout, events, stderr := startEvents(t, left, right)
 	io.WriteString(stdin, "y\n")
-	err = cmd.Wait()
-	exit, ok := err.(*exec.ExitError)
-	if !ok {
-		t.Fatalf("err = %v, want a failed exit\n%s", err, stderr.String())
+	line, err := events.ReadString('\n')
+	if err != nil || !strings.Contains(line, `"event":"progress"`) {
+		t.Fatalf("second event: %v %.100q", err, line)
 	}
-	if ws := exit.Sys().(syscall.WaitStatus); ws.Signaled() || ws.ExitStatus() != 1 {
-		t.Errorf("status = %v, want exit 1 (not a signal)\n%s", exit, stderr.String())
-	}
+	stdout.Close()
+	waitExit(t, cmd, stderr)
 	entries, err := os.ReadDir(right)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) == 3000 {
+	if len(entries) == files {
 		t.Error("the whole sync ran after its reader was gone")
 	}
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name(), "f") {
 			t.Errorf("left behind %s", e.Name())
+		}
+	}
+}
+
+// A reader that dies before answering, its stdin still held open by someone
+// else, must not leave the run waiting with the job's lock.
+func TestSyncEvents_ReaderGoneWhileWaitingEndsTheRun(t *testing.T) {
+	for name, engine := range map[string][]string{"fast": nil, "hash": {"--hash", "--mode", "two-way"}} {
+		t.Run(name, func(t *testing.T) {
+			left, right := t.TempDir(), t.TempDir()
+			writeFiles(t, left, "a")
+			cmd, _, stdout, _, stderr := startEvents(t, left, right, engine...)
+			stdout.Close()
+			waitExit(t, cmd, stderr)
+			if _, err := os.Stat(filepath.Join(right, "a")); !os.IsNotExist(err) {
+				t.Error("an unanswered plan copied a file")
+			}
+		})
+	}
+}
+
+// The hash engine reports no progress, so nothing it writes would show that
+// the reader is gone.
+func TestWatchReader(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gone := make(chan struct{})
+	go watchReader(ctx, w, func() { close(gone) })
+	select {
+	case <-gone:
+		t.Fatal("an open reader was reported gone")
+	case <-time.After(readerPollInterval * 3 / 2):
+	}
+	r.Close()
+	select {
+	case <-gone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a closed reader was not noticed")
+	}
+}
+
+// A reader that keeps its end open but stops reading blocks the write; an
+// interrupt must still end the run.
+func TestSyncEvents_InterruptWithAStalledReader(t *testing.T) {
+	orig := eventWriteGrace
+	eventWriteGrace = 20 * time.Millisecond
+	defer func() { eventWriteGrace = orig }()
+	left, right := t.TempDir(), t.TempDir()
+	writeFiles(t, left, "a")
+	stalled, outW := io.Pipe() // never read
+	defer stalled.Close()
+	ropts := eventOptions(t, strings.NewReader("y\n"), outW)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() {
+		done <- runSyncEvents(ctx, SyncJob{Name: "j", Left: left, Right: right, Mode: "mirror"}, ropts)
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("want an error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still blocked on its reader after being cancelled")
+	}
+	if _, err := os.Stat(filepath.Join(right, "a")); !os.IsNotExist(err) {
+		t.Error("a plan nobody saw copied a file")
+	}
+}
+
+func TestSyncEvents_NothingToDoIsNotAsked(t *testing.T) {
+	for _, hash := range []bool{false, true} {
+		left, right := t.TempDir(), t.TempDir()
+		writeFiles(t, left, "a")
+		writeFiles(t, right, "a")
+		when := time.Now().Add(-time.Hour)
+		os.Chtimes(filepath.Join(left, "a"), when, when)
+		os.Chtimes(filepath.Join(right, "a"), when, when)
+		var out bytes.Buffer
+		ropts := eventOptions(t, strings.NewReader(""), &out)
+		ropts.UseHash = hash
+		if err := runSyncEvents(context.Background(), SyncJob{Name: "j", Left: left, Right: right, Mode: "two-way"}, ropts); err != nil {
+			t.Fatal(err)
+		}
+		evs := decodeEvents(t, out.String())
+		if len(evs) != 1 || evs[0].Job == nil || evs[0].Job.Status != app.StatusNoChanges {
+			t.Errorf("hash %v: events = %s", hash, out.String())
 		}
 	}
 }

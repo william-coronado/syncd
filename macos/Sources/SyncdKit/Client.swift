@@ -54,10 +54,11 @@ public struct SyncdClient: Sendable {
         try check(await runCommand(executable, ["jobs", "remove", "--name=" + name], timeout: Self.quick), [0])
     }
 
-    /// Asks the pair's daemon for a cycle and waits for it, however long
-    /// that takes.
+    /// Asks the pair's daemon for a cycle and waits for it. Not forever, so
+    /// that a cycle stuck on a dead share does not keep the pair's buttons
+    /// disabled: the daemon goes on with it, and its status shows that.
     public func syncNow(_ pair: PairStatus) async throws -> CycleInfo? {
-        try await json(SyncNowResult.self, ["sync-now", "--wait", "--json"] + pair.daemonFlags, accepting: [0, 6], timeout: nil).cycle
+        try await json(SyncNowResult.self, ["sync-now", "--wait", "--timeout=10m", "--json"] + pair.daemonFlags, accepting: [0, 6], timeout: 11 * 60).cycle
     }
 
     /// Approves exactly the refusal that was shown.

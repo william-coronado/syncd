@@ -52,6 +52,9 @@ import Testing
         #expect(try risk(#"{"delete_left":6}"#).isLarge)
         #expect(try !risk(#"{"delete_right":100}"#).isLarge)
         #expect(try risk(#"{"delete_right":101}"#).isLarge)
+        // The limit is for the whole plan, not each side.
+        #expect(try risk(#"{"delete_left":60,"delete_right":41}"#, files: #"{"left":1000,"right":1000}"#).isLarge)
+        #expect(try !risk(#"{"delete_left":60,"delete_right":40}"#, files: #"{"left":1000,"right":1000}"#).isLarge)
         #expect(try risk(#"{"delete_left":2,"delete_right":3}"#).total == 5)
         #expect(try risk(#"{"delete_right":1}"#, files: "null").isLarge) // out of how many is unknown
     }

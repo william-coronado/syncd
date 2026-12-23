@@ -23,10 +23,12 @@ One cross-platform Go binary that merges two directory-sync tools:
   event per line (`plan`, `progress`, `result`), the answer to `plan` read
   from stdin: what the menu bar app drives. The plan is emitted from the
   confirm callback, so what is approved is what runs, under the lock. SIGPIPE
-  is handled so a vanished reader cancels the run instead of killing it.
+  is handled, and `watchReader` polls stdout, so a vanished reader cancels the
+  run instead of killing it or leaving it holding the lock.
 - **`syncd jobs list|add|remove`** — edit the batch config through its YAML
   tree (`internal/cli/config_edit.go`): comments survive, the result is parsed
-  back and compared before the file is replaced.
+  back and compared before the file is replaced. Edits hold
+  `config-edit.lock` in the default state dir.
 - **`syncd verify`** — read-only BLAKE3 comparison of two trees
   (`app.Verify`): no writes, no db, no lock, no trash. Exits 0 identical,
   4 differences, 5 unreadable, 1 could not run.
@@ -38,8 +40,9 @@ One cross-platform Go binary that merges two directory-sync tools:
   (`service.Manager.List` parses back the definitions `Install` writes: keep
   the two in step) and the recorded health files.
 - **`syncd sync-now`** (`app.SyncNow`) — ask a running watch daemon for a full
-  cycle: a request file beside the lock (`runtime.WriteSyncRequest`), taken by
-  the watch loop (`watchRequests`), its outcome in `Health.LastRequest`. A file,
+  cycle: a request file beside the lock (`runtime.WriteSyncRequest`; a symlink
+  whose target is the ID, removed only by the daemon), taken by
+  the watch loop (`watchRequests`), its outcome in `Health.Requests`. A file,
   not a signal: an older daemon ignores a file but dies of an unhandled signal.
 - **`syncd approve-deletes`** — let a watch daemon run one cycle it refused
   for exceeding `--max-delete`. `--fingerprint` approves only the refusal

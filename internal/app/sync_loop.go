@@ -773,7 +773,7 @@ func RunInit(localRoot, remoteRoot string, logger *runtime.Logger) error {
 	// Same guard watch and sync apply: a remote nested in the local root
 	// (or vice versa) would put the canary inside the tree being synced,
 	// and every later `watch` against this pair refuses to start anyway.
-	overlap, err := rootsOverlap(localRoot, remoteRoot)
+	overlap, err := RootsOverlap(localRoot, remoteRoot)
 	if err != nil {
 		return fmt.Errorf("resolve init roots: %w", err)
 	}

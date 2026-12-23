@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"syncd/internal/runtime"
@@ -35,10 +36,15 @@ type SyncNowResult struct {
 // variable for tests.
 var syncNowPollInterval = 250 * time.Millisecond
 
+// syncNowReactTime is how long an idle daemon, which looks for requests every
+// second, may take to report that it started one; a variable for tests.
+var syncNowReactTime = time.Minute
+
 // SyncNow asks the watch daemon for a pair to run a whole-tree cycle now
 // instead of at its next remote poll. The daemon runs it like any other:
-// the canary check and the delete limit apply. A request this call made is
-// withdrawn if it stops waiting before the daemon took it.
+// the canary check and the delete limit apply. Giving up the wait does not
+// take the request back: others may be waiting for the same one, and an extra
+// cycle is harmless.
 func SyncNow(ctx context.Context, opts SyncNowOptions) (SyncNowResult, error) {
 	res := SyncNowResult{Local: statusRoot(opts.LocalRoot), Remote: statusRoot(opts.RemoteRoot)}
 	paths, err := runtime.LocatePaths(runtime.Config{
@@ -51,42 +57,51 @@ func SyncNow(ctx context.Context, opts SyncNowOptions) (SyncNowResult, error) {
 	if err != nil {
 		return res, err
 	}
+	// Only a --lock-path can name another pair's daemon.
+	if filepath.Clean(health.LocalRoot) != res.Local || filepath.Clean(health.RemoteRoot) != res.Remote {
+		return res, fmt.Errorf("the daemon using that --lock-path watches another pair: %s and %s", health.LocalRoot, health.RemoteRoot)
+	}
 	if !health.AcceptsRequests {
 		return res, errors.New("the running watch daemon is older than this syncd and cannot be asked to sync; restart it")
 	}
 
-	id, created, err := runtime.WriteSyncRequest(paths.RequestPath)
-	if err != nil {
+	if res.RequestID, err = runtime.WriteSyncRequest(paths.RequestPath); err != nil {
 		return res, err
 	}
-	res.RequestID = id
 	if !opts.Wait {
 		return res, nil
 	}
-	withdraw := func() {
-		if created {
-			runtime.WithdrawSyncRequest(paths.RequestPath, id)
-		}
-	}
+	daemon, asked := health.Started, time.Now()
 	ticker := time.NewTicker(syncNowPollInterval)
 	defer ticker.Stop()
 	for {
-		// Read before judging whether it runs: a daemon may finish the
-		// cycle and then stop.
+		// Look for the outcome before judging whether the daemon runs: it
+		// may finish the cycle and then stop.
 		health, err := runtime.ReadHealth(paths.HealthPath)
-		if err == nil && health.LastRequest != nil && health.LastRequest.ID == id {
-			cycle := health.LastRequest.Cycle
-			res.Cycle = &cycle
-			return res, nil
+		if err == nil {
+			if res.Cycle = health.Request(res.RequestID); res.Cycle != nil {
+				return res, nil
+			}
 		}
-		if _, err := runningDaemon(paths.HealthPath); err != nil {
-			withdraw()
+		health, err = runningDaemon(paths.HealthPath)
+		if err != nil {
 			return res, fmt.Errorf("the watch daemon stopped before the requested sync finished: %w", err)
+		}
+		if !health.Started.Equal(daemon) {
+			// Restarted: the request may have been taken by the daemon that
+			// ended, so ask the new one (joining the request if it still
+			// waits).
+			daemon, asked = health.Started, time.Now()
+			if res.RequestID, err = runtime.WriteSyncRequest(paths.RequestPath); err != nil {
+				return res, err
+			}
+		}
+		if health.CycleRunning == nil && health.Heartbeat.Before(asked) && time.Since(asked) > syncNowReactTime {
+			return res, fmt.Errorf("the watch daemon (pid %d) has not reacted to the request: it may be stuck, or unable to write %s", health.PID, paths.HealthPath)
 		}
 		select {
 		case <-ctx.Done():
-			withdraw()
-			return res, fmt.Errorf("stopped waiting for the requested sync: %w", ctx.Err())
+			return res, fmt.Errorf("stopped waiting; the watch daemon still carries out the requested sync: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"syncd/internal/reconcile"
@@ -281,7 +282,13 @@ func (r *JobReport) finish(err error) {
 	if r.FailedOperations < len(r.Failures) {
 		r.FailedOperations = len(r.Failures)
 	}
-	sortActions := func(list []ReportAction) {
+	r.sort()
+	r.Left, r.Right = filepath.Clean(r.Left), filepath.Clean(r.Right)
+}
+
+// sort orders every list by path.
+func (r *JobReport) sort() {
+	for _, list := range [][]ReportAction{r.Actions, r.Deferred} {
 		sort.SliceStable(list, func(i, j int) bool {
 			if list[i].Path != list[j].Path {
 				return list[i].Path < list[j].Path
@@ -289,12 +296,21 @@ func (r *JobReport) finish(err error) {
 			return list[i].Action < list[j].Action
 		})
 	}
-	sortActions(r.Actions)
-	sortActions(r.Deferred)
 	sort.SliceStable(r.Failures, func(i, j int) bool { return r.Failures[i].Path < r.Failures[j].Path })
 	sort.Strings(r.Conflicts)
 	sort.Strings(r.Unresolved)
-	r.Left, r.Right = filepath.Clean(r.Left), filepath.Clean(r.Right)
+}
+
+// Planned returns the report of a plan waiting for confirmation, sorted like
+// a finished one. It shares nothing with r that the run goes on to change.
+func (r *JobReport) Planned() *JobReport {
+	p := *r
+	p.Status = StatusPlanned
+	p.Actions, p.Deferred = slices.Clone(r.Actions), slices.Clone(r.Deferred)
+	p.Failures = slices.Clone(r.Failures)
+	p.Conflicts, p.Unresolved = slices.Clone(r.Conflicts), slices.Clone(r.Unresolved)
+	p.sort()
+	return &p
 }
 
 // FailedJobReport is the report of a job that failed before SyncOnce ran
