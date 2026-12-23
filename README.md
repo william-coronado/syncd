@@ -102,6 +102,8 @@ Flags:
 
 - `--json` — print one JSON document describing every job on stdout; see
   "Machine-readable output" below
+- `--events` — for a program driving one job: see "Driving a sync from another
+  program" below
 - `--max-delete`, `--no-trash`, `--trash-days` — see "Delete safety" below
 
 Exit status: 0 on success, 1 on failure, 3 when a `two-way` run completed
@@ -172,6 +174,28 @@ input, declines that job. `--max-delete` still refuses an unattended run.
 - Paths are root-relative, `/`-separated and sorted. Every list is present
   (`[]` when empty). `version` changes only if a field is removed or
   changes meaning.
+- `files` is how many files the scan found on each side (`left`, `right`).
+
+#### Driving a sync from another program (`--events`)
+
+`syncd sync --events` runs exactly one job (`--left`/`--right`, or `--job`)
+for a program such as the menu bar app. stdout carries one JSON object per
+line, each with a `version` and an `event`:
+
+- `plan` — `job` is the planned job, in the format above, with status
+  `planned`. The run then waits, holding the job's lock, for one line on
+  stdin: `y` or `yes` runs exactly that plan; anything else, or end of
+  input, declines it. Not sent with `--yes` or `--dry-run`, or when there is
+  nothing to do.
+- `progress` — `progress` has the actions `done` out of `total`, and the
+  `bytes` transferred so far; at most about five a second. Not sent by the
+  `--hash` engine.
+- `result` — `job` is the finished job. Always the last line.
+
+If the reading program goes away, a waiting plan is declined, and a running
+sync is cancelled as if interrupted. An interrupt (SIGINT) does the same. The
+exit status is the same as with `--json`; as there, a confirmed run is not
+subject to `--max-delete`, so the program must show the deletions.
 
 #### Batch config file (`~/.syncd.yaml`)
 
