@@ -13,7 +13,7 @@ One cross-platform Go binary that merges two directory-sync tools:
   paths; a periodic remote poll catches other machines' writes; a deep scan is
   the safety net.
 - **`syncd init`** — bootstrap local/remote roots + the remote `.synclock` canary.
-- **`syncd service install|uninstall|status`** — run `watch` as a per-user
+- **`syncd service install|uninstall|status|stop|start`** — run `watch` as a per-user
   launchd agent (macOS) or systemd user unit (Linux).
 - **`syncd sync --json`** — one JSON document on stdout for the whole batch
   (`app.JobReport` per job, filled by `SyncOnce` via `SyncOptions.Report`);
@@ -33,13 +33,17 @@ One cross-platform Go binary that merges two directory-sync tools:
 - **`syncd status`** — read-only health of a watched pair (`app.Status`):
   no lock, creates nothing. The daemon records `runtime.Health` in
   `<pair>.status.json` beside its lock at the start and end of every
-  cycle (`watch.healthRecorder`); exits 0 healthy, 6 otherwise.
+  cycle (`watch.healthRecorder`); exits 0 healthy, 6 otherwise. `--all`
+  (`internal/cli/status_all.go`) finds the pairs from the installed services
+  (`service.Manager.List` parses back the definitions `Install` writes: keep
+  the two in step) and the recorded health files.
 - **`syncd sync-now`** (`app.SyncNow`) — ask a running watch daemon for a full
   cycle: a request file beside the lock (`runtime.WriteSyncRequest`), taken by
   the watch loop (`watchRequests`), its outcome in `Health.LastRequest`. A file,
   not a signal: an older daemon ignores a file but dies of an unhandled signal.
 - **`syncd approve-deletes`** — let a watch daemon run one cycle it refused
-  for exceeding `--max-delete`.
+  for exceeding `--max-delete`. `--fingerprint` approves only the refusal
+  the caller was shown.
 - **`syncd restore`** — list (`app.ListTrash`) and copy back
   (`app.Restore`) trashed versions; the trash keeps its copy, and an
   existing destination is replaced only with `--force`, after

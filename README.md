@@ -404,7 +404,15 @@ The state is the first of these that applies:
 | `stale` | the daemon is running but idle and silent for over 3 remote polls + 1 min |
 | `healthy` | the last cycle succeeded |
 
-Exit status: `0` healthy, `6` any other state, `1` could not run.
+`syncd status --all` finds the pairs itself: those of the installed watch
+services, plus any whose daemon recorded a status in the default state
+directory. With `--json` it prints `{"version", "pairs", "problems"}`; each pair
+is the report above plus `service` (`name`, `loaded`) and any `state_dir` or
+`lock_path` its daemon runs with. A pair whose share does not answer within 5
+seconds is reported `unknown` rather than holding up the others.
+
+Exit status: `0` healthy (with `--all`, every pair), `6` any other state, `1`
+could not run.
 
 ### `syncd sync-now` — sync a watched pair immediately
 
@@ -429,6 +437,8 @@ started before this command existed must be restarted first.
 syncd init --local ~/dev --remote /Volumes/dev        # once per pair
 syncd service install --local ~/dev --remote /Volumes/dev
 syncd service status
+syncd service stop                                     # until 'start' or the next login
+syncd service start
 syncd service uninstall
 ```
 
@@ -440,7 +450,7 @@ Linux (`~/.config/systemd/user/syncd-watch.service`). No root is needed.
 - It accepts every `syncd watch` flag and passes the ones you give through
   to the daemon; `--silent` and `--wait-for-remote` are always on.
 - Running it again replaces the settings and restarts the service.
-- `--name NAME` (on all three subcommands) runs an additional, separately
+- `--name NAME` (on every subcommand) runs an additional, separately
   named service — one per local/remote pair.
 - `--bin PATH` selects the executable the service runs (default: the `syncd`
   that ran `service install`, so install from wherever the binary lives

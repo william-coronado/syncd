@@ -16,7 +16,7 @@ import (
 var (
 	statusLocal, statusRemote                    string
 	statusStateDir, statusDBPath, statusLockPath string
-	statusJSON                                   bool
+	statusJSON, statusAll                        bool
 )
 
 // errStatusAttention is returned when the pair is not healthy, so scripts
@@ -37,11 +37,26 @@ It is read-only: it takes no lock (it works while the daemon runs), creates
 nothing, and changes no tree or sync history. Give the daemon's --local and
 --remote, and --state-dir/--db-path/--lock-path if the daemon was given them.
 
+With --all it finds the pairs itself - those of the installed watch services,
+and any whose daemon recorded a status in the default state directory - and
+shows each one.
+
 States: healthy, never_synced, not_running, refused_deletes,
 remote_unavailable, failing, stale (running but silent too long), unknown.
-Exit status: 0 healthy, 6 any other state, 1 could not run.`,
+Exit status: 0 healthy (with --all: every pair), 6 any other state, 1 could not run.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if statusAll {
+			if statusLocal != "" || statusRemote != "" || statusStateDir != "" || statusDBPath != "" || statusLockPath != "" {
+				return errors.New("--all finds the pairs itself; it takes no --local, --remote, --state-dir, --db-path or --lock-path")
+			}
+			err := runStatusAll(cmd.Context(), cmd.OutOrStdout())
+			cmd.SilenceErrors = errors.Is(err, errStatusAttention)
+			return err
+		}
+		if statusLocal == "" || statusRemote == "" {
+			return errStatusNeedsPair
+		}
 		rep, err := app.Status(context.Background(), app.StatusOptions{
 			LocalRoot: statusLocal, RemoteRoot: statusRemote,
 			StateDir: statusStateDir, DBPath: statusDBPath, LockPath: statusLockPath,
@@ -135,13 +150,12 @@ func printStatus(w io.Writer, r app.StatusReport, now time.Time) {
 
 func init() {
 	f := statusCmd.Flags()
-	f.StringVar(&statusLocal, "local", "", "The daemon's local directory (required)")
-	f.StringVar(&statusRemote, "remote", "", "The daemon's remote directory (required)")
+	f.StringVar(&statusLocal, "local", "", "The daemon's local directory (required without --all)")
+	f.StringVar(&statusRemote, "remote", "", "The daemon's remote directory (required without --all)")
 	f.StringVar(&statusStateDir, "state-dir", "", "The daemon's --state-dir, if it was given one")
 	f.StringVar(&statusDBPath, "db-path", "", "The daemon's --db-path, if it was given one")
 	f.StringVar(&statusLockPath, "lock-path", "", "The daemon's --lock-path, if it was given one")
 	f.BoolVar(&statusJSON, "json", false, "Print the status as one JSON document")
-	_ = statusCmd.MarkFlagRequired("local")
-	_ = statusCmd.MarkFlagRequired("remote")
+	f.BoolVar(&statusAll, "all", false, "Show every watched pair found on this machine")
 	rootCmd.AddCommand(statusCmd)
 }
